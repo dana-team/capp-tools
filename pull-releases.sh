@@ -31,7 +31,8 @@ Usage: $(basename "$0") [-o|--output-dir DIR] [-e|--engine docker|podman]
 
 Pulls the latest container images, Helm charts, release notes, source code
 tarballs, and cappctl CLI binaries for all capp projects (capp-backend,
-capp-mcp, cappctl, capp-frontend, container-app-operator, capp-monitoring),
+capp-mcp, cappctl, capp-frontend, container-app-operator,
+image-builder-operator, capp-monitoring),
 then packs everything into a single zip file (<output-dir>.zip).
 
 Options:
@@ -233,6 +234,17 @@ pull_source "container-app-operator" "$OPERATOR_TAG"
 
 pull_image "${GHCR_REGISTRY}/container-app-operator:${OPERATOR_TAG}" "container-app-operator" "$OPERATOR_TAG"
 pull_chart "container-app-operator" "$OPERATOR_TAG"
+
+# ── image-builder-operator ───────────────────────────────────────────────────
+log "Resolving image-builder-operator latest release..."
+IMAGE_BUILDER_TAG=$(latest_tag "image-builder-operator")
+record_version "image-builder-operator" "$IMAGE_BUILDER_TAG"
+log "Latest image-builder-operator release: ${IMAGE_BUILDER_TAG}"
+pull_release_notes "image-builder-operator" "$IMAGE_BUILDER_TAG"
+pull_source "image-builder-operator" "$IMAGE_BUILDER_TAG"
+
+pull_image "${GHCR_REGISTRY}/image-builder-operator:${IMAGE_BUILDER_TAG}" "image-builder-operator" "$IMAGE_BUILDER_TAG"
+pull_chart "image-builder-operator" "$IMAGE_BUILDER_TAG"
 
 # ── capp-monitoring ───────────────────────────────────────────────────────────
 log "Resolving capp-monitoring latest release..."
