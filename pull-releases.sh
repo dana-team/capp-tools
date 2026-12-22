@@ -5,9 +5,10 @@
 # For each project this resolves the latest GitHub release tag, then pulls
 # and saves its container image(s), Helm chart(s), release notes, and source code
 # tarball. It also pulls the cappctl image and downloads the cappctl CLI
-# binaries (both published as part of the capp-backend release). Finally, the
-# whole output directory is packed into a single zip file next to it
-# (<output-dir>.zip).
+# binaries (both published as part of the capp-backend release), and downloads
+# the studio SDK npm package (@dana-team/sdk, published with each studio
+# release). Finally, the whole output directory is packed into a single zip file
+# next to it (<output-dir>.zip).
 #
 # Usage:
 #   ./pull-releases.sh [-o|--output-dir DIR] [-e|--engine docker|podman]
@@ -30,9 +31,9 @@ usage() {
 Usage: $(basename "$0") [-o|--output-dir DIR] [-e|--engine docker|podman]
 
 Pulls the latest container images, Helm charts, release notes, source code
-tarballs, and cappctl CLI binaries for all capp projects (capp-backend,
-capp-mcp, cappctl, capp-frontend, container-app-operator,
-image-builder-operator, capp-monitoring),
+tarballs, cappctl CLI binaries, and studio SDK npm package for all capp projects
+(capp-backend, capp-mcp, cappctl, capp-frontend, container-app-operator,
+image-builder-operator, capp-monitoring, studio),
 then packs everything into a single zip file (<output-dir>.zip).
 
 Options:
@@ -95,15 +96,17 @@ done
 GHCR_REGISTRY="ghcr.io/dana-team"
 HELM_REGISTRY="oci://ghcr.io/dana-team/helm-charts"
 GITHUB_ORG="dana-team"
+NPM_REGISTRY="https://registry.npmjs.org"
 
 IMAGES_DIR="$OUTPUT_DIR/images"
 HELM_DIR="$OUTPUT_DIR/helm"
 CAPPCTL_DIR="$OUTPUT_DIR/cappctl"
+NPM_DIR="$OUTPUT_DIR/npm"
 NOTES_DIR="$OUTPUT_DIR/release-notes"
 SOURCE_DIR="$OUTPUT_DIR/source"
 VERSIONS_FILE="$OUTPUT_DIR/versions.txt"
 
-mkdir -p "$IMAGES_DIR" "$HELM_DIR" "$CAPPCTL_DIR" "$NOTES_DIR" "$SOURCE_DIR"
+mkdir -p "$IMAGES_DIR" "$HELM_DIR" "$CAPPCTL_DIR" "$NPM_DIR" "$NOTES_DIR" "$SOURCE_DIR"
 : > "$VERSIONS_FILE"
 
 log() {
@@ -178,6 +181,15 @@ pull_source() {
   local out="${SOURCE_DIR}/${repo}-${tag}.tar.gz"
   log "Saving ${repo} ${tag} source code to ${out}"
   curl -fsSL -o "$out" "https://github.com/${GITHUB_ORG}/${repo}/archive/refs/tags/${tag}.tar.gz"
+}
+
+# pull_npm_package <scope> <name> <version> — download the tarball of <scope>/<name>@<version>
+pull_npm_package() {
+  local scope="$1" name="$2" version="$3"
+  # Same file name "npm pack" would produce.
+  local out="${NPM_DIR}/${scope#@}-${name}-${version}.tgz"
+  log "Saving npm package ${scope}/${name}@${version} to ${out}"
+  curl -fsSL -o "$out" "${NPM_REGISTRY}/${scope}/${name}/-/${name}-${version}.tgz"
 }
 
 record_version() {
@@ -256,6 +268,23 @@ pull_source "capp-monitoring" "$MONITORING_TAG"
 
 pull_image "${GHCR_REGISTRY}/capp-benchmark-runner:${MONITORING_TAG}" "capp-benchmark-runner" "$MONITORING_TAG"
 pull_chart "capp-monitoring" "$MONITORING_TAG"
+
+# ── studio + studio-workspace + @dana-team/sdk ───────────────────────────────
+log "Resolving studio latest release..."
+STUDIO_TAG=$(latest_tag "studio")
+record_version "studio" "$STUDIO_TAG"
+log "Latest studio release: ${STUDIO_TAG}"
+pull_release_notes "studio" "$STUDIO_TAG"
+pull_source "studio" "$STUDIO_TAG"
+
+pull_image "${GHCR_REGISTRY}/studio:${STUDIO_TAG}" "studio" "$STUDIO_TAG"
+pull_image "${GHCR_REGISTRY}/studio-workspace:${STUDIO_TAG}" "studio-workspace" "$STUDIO_TAG"
+pull_chart "studio" "$STUDIO_TAG"
+
+# Each studio release publishes the SDK under its own version (v1.2.3 -> 1.2.3).
+SDK_VERSION="${STUDIO_TAG#v}"
+record_version "@dana-team/sdk" "$SDK_VERSION"
+pull_npm_package "@dana-team" "sdk" "$SDK_VERSION"
 
 # ── zip the whole release ────────────────────────────────────────────────────
 # Strip trailing slashes so "dir/" zips as "dir.zip" rather than "dir/.zip".
