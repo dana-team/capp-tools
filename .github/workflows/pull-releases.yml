@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   collect:
@@ -24,10 +24,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./pull-releases.sh --output-dir ./capp-releases
 
-      - name: Upload bundle
-        uses: actions/upload-artifact@v4
+      - name: Publish public download
+        uses: softprops/action-gh-release@v3
         with:
-          name: capp-releases
-          path: capp-releases.zip
-          if-no-files-found: error
-          retention-days: 30
+          tag_name: release-artifacts
+          target_commitish: ${{ github.sha }}
+          name: Latest release artifacts
+          body: Refreshed by the Collect release artifacts workflow.
+          files: capp-releases.zip
+          overwrite_files: true
+          make_latest: false
