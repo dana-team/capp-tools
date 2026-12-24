@@ -1,0 +1,257 @@
+import copy
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from disconnected_build_inventory_test_support import InventoryFixture
+
+import collect_disconnected_bundle as collector
+
+
+class CollectorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.output = Path(self.temp.name) / "bundle.zip"
+        self.data = {
+            "images": [{"source": "example/image:tag", "archive": "images/image.tar"}],
+            "operator_artifacts": [
+                {"source": "https://example/operator", "archive": "operators/operator"}
+            ],
+            "runtimes": {
+                "python": [
+                    {"source": "https://example/runtime", "archive": "runtime/runtime"}
+                ]
+            },
+            "complete": False,
+        }
+
+    def test_collect(self):
+        def download(root, engine, kind, artifact):
+            path = root / artifact["archive"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(kind.encode())
+            artifact["sha256"] = hashlib.sha256(kind.encode()).hexdigest()
+
+        def validate(data, root, engine):
+            data["complete"] = False
+
+        with (
+            patch.object(
+                collector.inventory, "generate", return_value=self.data
+            ) as generate,
+            patch.object(collector, "_download", side_effect=download),
+            patch.object(collector.inventory, "validate", side_effect=validate),
+        ):
+            collector.collect({}, [], self.output, "builder", "docker", 3, 2)
+        generate.assert_called_once_with("docker", "builder", {}, 3)
+        with zipfile.ZipFile(self.output) as bundle:
+            data = json.loads(bundle.read("release-inventory.json"))
+            self.assertFalse(data["complete"])
+            sums = bundle.read("SHA256SUMS").decode().splitlines()
+            self.assertEqual(len(sums), 5)
+            for line in sums:
+                digest, name = line.split("  ", 1)
+                self.assertEqual(digest, hashlib.sha256(bundle.read(name)).hexdigest())
+            self.assertEqual(
+                set(bundle.namelist()),
+                {item["archive"] for item in collector._artifacts(data)}
+                | {"README.md", "SHA256SUMS", "release-inventory.json"},
+            )
+            readme = bundle.read("README.md").decode()
+            for text in (
+                "images/", "operator", "runtime/", "S3", "release-inventory.json", "full"
+            ):
+                self.assertIn(text, readme)
+
+    def test_failure_removes_stale_package(self):
+        self.output.write_bytes(b"stale")
+        with (
+            patch.object(collector.inventory, "generate", return_value=self.data),
+            patch.object(
+                collector, "_download", side_effect=ValueError("failed download")
+            ),
+            self.assertRaisesRegex(ValueError, "failed download"),
+        ):
+            collector.collect({}, [], self.output, "builder", "docker", None, 2)
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_limits_remove_stale_package(self):
+        for option in ("--workers", "--runtime-version-limit"):
+            for value in ("0", "three"):
+                with self.subTest(option=option, value=value):
+                    self.output.write_bytes(b"stale")
+                    args = [
+                        "collector", "--selection", "selection.json", "--evidence",
+                        "evidence.json", "--output", str(self.output), option, value,
+                    ]
+                    with (
+                        patch("sys.argv", args),
+                        patch("sys.stderr", new_callable=io.StringIO),
+                        self.assertRaises(SystemExit),
+                    ):
+                        collector.main()
+                    self.assertFalse(self.output.exists())
+
+    def test_collect_rejects_conflicting_archive_paths(self):
+        data = copy.deepcopy(self.data)
+        data["operator_artifacts"][0]["archive"] = data["images"][0]["archive"]
+        with (
+            patch.object(collector.inventory, "generate", return_value=data),
+            patch.object(collector, "_download") as download,
+            self.assertRaisesRegex(ValueError, "conflicting archive path"),
+        ):
+            collector.collect({}, [], self.output, "builder", "docker", None, 2)
+        download.assert_not_called()
+
+    def test_collect_rejects_duplicate_image_source_tags(self):
+        data = copy.deepcopy(self.data)
+        data["images"].append(
+            {"source": "example/image:tag", "archive": "images/duplicate.tar"}
+        )
+        with (
+            patch.object(collector.inventory, "generate", return_value=data),
+            patch.object(collector, "_download") as download,
+            self.assertRaisesRegex(ValueError, "duplicate image source tag"),
+        ):
+            collector.collect({}, [], self.output, "builder", "docker", None, 2)
+        download.assert_not_called()
+
+    def test_collect_rejects_archive_path_traversal(self):
+        data = copy.deepcopy(self.data)
+        data["images"][0]["archive"] = "../image.tar"
+        with (
+            patch.object(collector.inventory, "generate", return_value=data),
+            patch.object(collector, "_download") as download,
+            self.assertRaisesRegex(ValueError, "invalid archive path"),
+        ):
+            collector.collect({}, [], self.output, "builder", "docker", None, 2)
+        download.assert_not_called()
+
+    def test_collect_downloads_identical_runtime_archive_once(self):
+        data = copy.deepcopy(self.data)
+        runtime = data["runtimes"]["python"][0]
+        runtime["upstream_checksum"] = "sha256:" + hashlib.sha256(b"runtime").hexdigest()
+        data["runtimes"]["go"] = [copy.deepcopy(runtime)]
+        downloads = []
+
+        def download(root, engine, kind, artifact):
+            downloads.append((kind, artifact["archive"]))
+            path = root / artifact["archive"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            content = kind.encode()
+            path.write_bytes(content)
+            artifact["sha256"] = hashlib.sha256(content).hexdigest()
+
+        with (
+            patch.object(collector.inventory, "generate", return_value=data),
+            patch.object(collector, "_download", side_effect=download),
+            patch.object(collector.inventory, "validate"),
+        ):
+            collector.collect({}, [], self.output, "builder", "docker", None, 2)
+
+        self.assertEqual(
+            downloads.count(("runtime", runtime["archive"])),
+            1,
+        )
+        with zipfile.ZipFile(self.output) as bundle:
+            inventory = json.loads(bundle.read("release-inventory.json"))
+        python_runtime = inventory["runtimes"]["python"][0]
+        go_runtime = inventory["runtimes"]["go"][0]
+        self.assertEqual(python_runtime["sha256"], go_runtime["sha256"])
+
+    def test_collect_rejects_archive_path_aliases(self):
+        for path in ("./README.md", "images//image.tar"):
+            with self.subTest(path=path):
+                data = copy.deepcopy(self.data)
+                data["operator_artifacts"][0]["archive"] = path
+                with (
+                    patch.object(collector.inventory, "generate", return_value=data),
+                    patch.object(collector, "_download") as download,
+                    self.assertRaisesRegex(ValueError, "invalid archive path"),
+                ):
+                    collector.collect({}, [], self.output, "builder", "docker", None, 2)
+                download.assert_not_called()
+
+
+class TestCollectionValidation(InventoryFixture):
+
+    def test_collector_validates_images_before_packaging(self):
+        data = copy.deepcopy(self.data)
+        output = self.root / "bundle.zip"
+
+        def download(root, engine, kind, artifact):
+            source = self.root / artifact["archive"]
+            target = root / artifact["archive"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+            artifact["sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+
+        with (
+            patch.object(collector.inventory, "generate", return_value=data),
+            patch.object(collector, "_download", side_effect=download),
+            patch.object(
+                collector.inventory,
+                "_builder_metadata",
+                return_value=(self.metadata, self.order, self.buildpacks),
+            ),
+        ):
+            collector.collect(
+                {}, data["evidence"], output, "builder", "docker", None, 2
+            )
+        with zipfile.ZipFile(output) as bundle:
+            self.assertTrue(
+                json.loads(bundle.read("release-inventory.json"))["complete"]
+            )
+
+    def test_image_download_checks_archive_against_pinned_image(self):
+        artifact = copy.deepcopy(self.images[0])
+        root = self.root / "download"
+
+        def run(command, check):
+            if "save" in command:
+                Path(command[command.index("-o") + 1]).write_bytes(self.image_archive)
+
+        with patch.object(collector.subprocess, "run", side_effect=run):
+            collector._download(root, "docker", "image", artifact)
+        self.assertEqual((root / artifact["archive"]).read_bytes(), self.image_archive)
+        self.assertEqual(
+            artifact["sha256"], hashlib.sha256(self.image_archive).hexdigest()
+        )
+
+    def test_runtime_download_rejects_checksum_mismatch(self):
+        artifact = copy.deepcopy(self.runtime["python"][0])
+        root = self.root / "download"
+        with (
+            patch.object(
+                collector.urllib.request, "urlopen", return_value=io.BytesIO(b"wrong")
+            ),
+            self.assertRaisesRegex(ValueError, "runtime checksum mismatch"),
+        ):
+            collector._download(root, "docker", "runtime", artifact)
+        self.assertFalse((root / artifact["archive"]).exists())
+
+    def test_operator_download_rejects_checksum_mismatch(self):
+        artifact = {
+            "source": "https://example/operator",
+            "archive": "operators/operator",
+            "sha256": hashlib.sha256(b"expected").hexdigest(),
+        }
+        root = self.root / "download"
+        with (
+            patch.object(
+                collector.urllib.request, "urlopen", return_value=io.BytesIO(b"wrong")
+            ),
+            self.assertRaisesRegex(ValueError, "operator checksum mismatch"),
+        ):
+            collector._download(root, "docker", "operator", artifact)
+        self.assertFalse((root / artifact["archive"]).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

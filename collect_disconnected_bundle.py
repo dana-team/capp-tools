@@ -1,0 +1,205 @@
+"""Collect a pinned disconnected build bundle independently of tool releases."""
+
+import argparse
+import concurrent.futures
+import json
+import os
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path, PurePosixPath
+
+import disconnected_build_inventory as inventory
+
+_README_NAME = "README.md"
+_INVENTORY_NAME = "release-inventory.json"
+_BUNDLE_METADATA_NAMES = (_README_NAME, _INVENTORY_NAME)
+
+_README = """# Disconnected build bundle
+
+Import the image archives into the internal registry. The `images/` directory
+contains the builder and run images. Use the operator installation artifacts
+identified in the inventory to install the operators.
+
+Upload the archives in `runtime/` to the S3 runtime bucket using the full
+mirror object paths in `release-inventory.json`. Preserve those paths so the
+pinned buildpacks can locate the archives.
+
+The inventory is authoritative for artifact identities, checksums, and exact
+destinations.
+"""
+
+
+def _jobs(data):
+    yield from (("image", item) for item in data["images"])
+    yield from (("operator", item) for item in data["operator_artifacts"])
+    for entries in data["runtimes"].values():
+        yield from (("runtime", item) for item in entries)
+
+
+def _artifacts(data):
+    return [item for _, item in _jobs(data)]
+
+
+def _download(root, engine, kind, artifact):
+    path = root / artifact["archive"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".partial")
+    try:
+        if kind == "image":
+            # Saving by tag retains a loadable reference in Docker archives.
+            source = artifact["source"].split("@", 1)[0]
+            if ":" not in source.rsplit("/", 1)[-1]:
+                source += ":latest"
+            subprocess.run([engine, "tag", artifact["pinned"], source], check=True)
+            command = [engine, "save"]
+            if engine == "podman":
+                command += ["--format", "docker-archive"]
+            subprocess.run(command + ["-o", str(temporary), source], check=True)
+            inventory.validate_image_archive(temporary, engine, artifact)
+        else:
+            with (
+                urllib.request.urlopen(artifact["source"]) as response,
+                temporary.open("wb") as target,
+            ):
+                while chunk := response.read(1024 * 1024):
+                    target.write(chunk)
+            if kind == "runtime":
+                inventory.verify_runtime_checksum(temporary, artifact)
+            elif inventory.file_hash(temporary, "sha256") != artifact["sha256"]:
+                raise ValueError("operator checksum mismatch")
+        artifact["sha256"] = inventory.file_hash(temporary, "sha256")
+        os.replace(temporary, path)
+    except Exception as exc:
+        raise ValueError(f"{artifact['source']}: {exc}") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def collect(selection, evidence, output, builder, engine, runtime_version_limit, workers):
+    output.unlink(missing_ok=True)
+    if not isinstance(evidence, list):
+        raise TypeError("evidence must be a JSON array")
+    data = inventory.generate(engine, builder, selection, runtime_version_limit)
+    artifacts = _artifacts(data)
+    tags = [item["source"].split("@", 1)[0] for item in data["images"]]
+    if len(tags) != len(set(tags)):
+        raise ValueError("duplicate image source tag")
+    jobs = list(_jobs(data))
+    by_path = {}
+    unique_jobs = []
+    for kind, item in jobs:
+        path = item["archive"]
+        rel = PurePosixPath(path)
+        if (
+            rel.is_absolute()
+            or ".." in rel.parts
+            or not rel.parts
+            or str(rel) != path
+            or path in (*_BUNDLE_METADATA_NAMES, "SHA256SUMS", "bundle.zip")
+        ):
+            raise ValueError(f"invalid archive path: {path}")
+        previous = by_path.get(path)
+        if previous is None:
+            by_path[path] = item
+            unique_jobs.append((kind, item))
+        elif (
+            kind != "runtime"
+            or "upstream_checksum" not in previous
+            or previous.get("source") != item.get("source")
+            or previous.get("upstream_checksum") != item.get("upstream_checksum")
+        ):
+            raise ValueError(f"conflicting archive path: {item['archive']}")
+    paths = list(by_path)
+    with tempfile.TemporaryDirectory(
+        prefix=".disconnected-", dir=output.parent
+    ) as directory:
+        root = Path(directory)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(_download, root, engine, kind, item)
+                for kind, item in unique_jobs
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
+        for item in artifacts:
+            item["sha256"] = by_path[item["archive"]]["sha256"]
+        data["evidence"] = evidence
+        try:
+            inventory.validate(data, root, engine)
+        except ValueError as exc:
+            raise ValueError(
+                f"{exc}; inventory identity: {inventory.inventory_identity(data)}"
+            ) from exc
+        (root / _INVENTORY_NAME).write_text(json.dumps(data, indent=2) + "\n")
+        (root / _README_NAME).write_text(_README)
+        names = sorted(paths + list(_BUNDLE_METADATA_NAMES))
+        (root / "SHA256SUMS").write_text(
+            "".join(
+                f"{inventory.file_hash(root / name, 'sha256')}  {name}\n"
+                for name in names
+            )
+        )
+        temporary_zip = root / "bundle.zip"
+        with zipfile.ZipFile(
+            temporary_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True
+        ) as bundle:
+            for name in names + ["SHA256SUMS"]:
+                bundle.write(root / name, name)
+        with zipfile.ZipFile(temporary_zip) as bundle:
+            if bad := bundle.testzip():
+                raise ValueError(f"ZIP checksum mismatch: {bad}")
+        os.replace(temporary_zip, output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--selection", type=Path, required=True, help="inventory selection JSON"
+    )
+    parser.add_argument(
+        "--evidence",
+        type=Path,
+        required=True,
+        help="JSON array of disconnected compatibility evidence",
+    )
+    parser.add_argument("--output", type=Path, required=True, help="destination ZIP")
+    parser.add_argument("--builder", default=inventory.DEFAULT_BUILDER)
+    parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
+    parser.add_argument("--runtime-version-limit")
+    parser.add_argument("--workers", default="4")
+    args = parser.parse_args()
+    try:
+        args.output.unlink(missing_ok=True)
+        try:
+            args.workers = int(args.workers)
+            if args.runtime_version_limit is not None:
+                args.runtime_version_limit = int(args.runtime_version_limit)
+        except ValueError:
+            parser.error("workers and runtime version limit must be positive integers")
+        if args.workers < 1 or (
+            args.runtime_version_limit is not None and args.runtime_version_limit < 1
+        ):
+            parser.error("workers and runtime version limit must be positive integers")
+        collect(
+            json.loads(args.selection.read_text()),
+            json.loads(args.evidence.read_text()),
+            args.output,
+            args.builder,
+            args.engine,
+            args.runtime_version_limit,
+            args.workers,
+        )
+    except (
+        TypeError,
+        ValueError,
+        KeyError,
+        OSError,
+        subprocess.CalledProcessError,
+    ) as exc:
+        parser.exit(1, f"collection error: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -231,7 +231,7 @@ def _runtime_inventory(order, buildpacks, version_limit=None):
     return result
 
 
-def _file_hash(path, algorithm):
+def file_hash(path, algorithm):
     digest = hashlib.new(algorithm)
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -239,13 +239,13 @@ def _file_hash(path, algorithm):
     return digest.hexdigest()
 
 
-def _verify_runtime_checksum(path, artifact):
+def verify_runtime_checksum(path, artifact):
     algorithm, checksum = artifact["upstream_checksum"].split(":", 1)
-    if _file_hash(path, algorithm) != checksum:
+    if file_hash(path, algorithm) != checksum:
         raise ValueError(f"runtime checksum mismatch: {artifact['source']}")
 
 
-def _validate_image_archive(path, engine, image):
+def validate_image_archive(path, engine, image):
     details = _inspect_platform(engine, image["pinned"])
     try:
         with tarfile.open(path) as archive:
@@ -315,7 +315,7 @@ def _payload(root, path):
     return resolved
 
 
-def _inventory_identity(inventory):
+def inventory_identity(inventory):
     content = {
         k: inventory[k]
         for k in ("platform", "images", "operator_artifacts", "runtimes")
@@ -325,6 +325,9 @@ def _inventory_identity(inventory):
     return hashlib.sha256(
         json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+_inventory_identity = inventory_identity
 
 
 def generate(engine, builder_ref, selection, version_limit=None):
@@ -418,10 +421,10 @@ def validate(inventory, root, engine):
         path = _payload(root, image["archive"])
         if (
             not re.fullmatch(r"[0-9a-f]{64}", image.get("sha256") or "")
-            or _file_hash(path, "sha256") != image["sha256"]
+            or file_hash(path, "sha256") != image["sha256"]
         ):
             raise ValueError(f"image archive checksum mismatch: {image['source']}")
-        _validate_image_archive(path, engine, image)
+        validate_image_archive(path, engine, image)
         if image["archive"] in paths:
             raise ValueError("duplicate archive path")
         paths.add(image["archive"])
@@ -459,7 +462,7 @@ def validate(inventory, root, engine):
             raise ValueError("incomplete operator installation artifact")
         if (
             not re.fullmatch(r"[0-9a-f]{64}", artifact["sha256"])
-            or _file_hash(_payload(root, artifact["archive"]), "sha256")
+            or file_hash(_payload(root, artifact["archive"]), "sha256")
             != artifact["sha256"]
         ):
             raise ValueError(
@@ -478,10 +481,10 @@ def validate(inventory, root, engine):
     for language, entries in runtimes.items():
         for artifact in entries:
             path = _payload(root, artifact["archive"])
-            _verify_runtime_checksum(path, artifact)
+            verify_runtime_checksum(path, artifact)
             if (
                 not re.fullmatch(r"[0-9a-f]{64}", artifact.get("sha256") or "")
-                or _file_hash(path, "sha256") != artifact["sha256"]
+                or file_hash(path, "sha256") != artifact["sha256"]
             ):
                 raise ValueError(f"runtime SHA-256 mismatch: {artifact['source']}")
             cases.add(
@@ -495,7 +498,7 @@ def validate(inventory, root, engine):
                     artifact["source"],
                 )
             )
-    identity = _inventory_identity(inventory)
+    identity = inventory_identity(inventory)
     passed = {
         (
             e.get("mode"),
@@ -569,16 +572,16 @@ def main():
             result["complete"] = False
             args.inventory.write_text(json.dumps(result, indent=2) + "\n")
             for image in result["images"]:
-                image["sha256"] = _file_hash(
+                image["sha256"] = file_hash(
                     _payload(args.root, image["archive"]), "sha256"
                 )
             for entries in result["runtimes"].values():
                 for artifact in entries:
                     path = _payload(args.root, artifact["archive"])
-                    _verify_runtime_checksum(path, artifact)
-                    artifact["sha256"] = _file_hash(path, "sha256")
+                    verify_runtime_checksum(path, artifact)
+                    artifact["sha256"] = file_hash(path, "sha256")
             args.inventory.write_text(json.dumps(result, indent=2) + "\n")
-            print(_inventory_identity(result))
+            print(inventory_identity(result))
         else:
             result = json.loads(args.inventory.read_text())
             result["complete"] = False
