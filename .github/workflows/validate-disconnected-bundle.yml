@@ -30,14 +30,25 @@ jobs:
           VERSION_LIMIT: ${{ inputs.runtime_version_limit || '2' }}
         run: |
           python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --runtime-cache .runtime-cache --runtime-version-limit "$VERSION_LIMIT" --output bundle.zip
-          python3 disconnected-build/publish_disconnected_bundle.py --allow-partial bundle.zip
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            unzip -p bundle.zip release-inventory.json > bundle-inventory.json
+          fi
       - name: Save runtime cache
         if: ${{ always() && steps.collect.outcome != 'skipped' }}
         uses: actions/cache/save@v4
         with:
           path: .runtime-cache
           key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload inventory
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: disconnected-build-inventory
+          path: bundle-inventory.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload bundle
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/upload-artifact@v4
         with:
           name: disconnected-build-partial

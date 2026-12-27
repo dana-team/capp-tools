@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 import disconnected_build_inventory as inventory
+import publish_disconnected_bundle as publication
 
 _README_NAME = "README.md"
 _INVENTORY_NAME = inventory._INVENTORY_NAME
@@ -85,7 +86,6 @@ def _download(root, engine, kind, artifact, runtime_cache=None):
             if engine == "podman":
                 command += ["--format", "docker-archive"]
             subprocess.run(command + ["-o", str(temporary), source], check=True)
-            inventory.validate_image_archive(temporary, engine, artifact)
         else:
             cache_entry = None
             if kind == "runtime" and runtime_cache is not None:
@@ -236,11 +236,13 @@ def collect(
         (root / _INVENTORY_NAME).write_text(json.dumps(data, indent=2) + "\n")
         (root / _README_NAME).write_text(_README)
         names = sorted(paths + list(_BUNDLE_METADATA_NAMES))
+        checksums = {name: item["sha256"] for name, item in by_path.items()}
+        checksums.update({
+            name: inventory.file_hash(root / name, "sha256")
+            for name in _BUNDLE_METADATA_NAMES
+        })
         (root / "SHA256SUMS").write_text(
-            "".join(
-                f"{inventory.file_hash(root / name, 'sha256')}  {name}\n"
-                for name in names
-            )
+            "".join(f"{checksums[name]}  {name}\n" for name in names)
         )
         temporary_zip = root / "bundle.zip"
         print("Creating bundle ZIP", file=sys.stderr, flush=True)
@@ -251,10 +253,11 @@ def collect(
                 bundle.write(root / name, name)
         with zipfile.ZipFile(temporary_zip) as bundle:
             print("Verifying bundle ZIP", file=sys.stderr, flush=True)
-            if bad := bundle.testzip():
-                raise ValueError(f"ZIP checksum mismatch: {bad}")
+            if publication.verify_bundle_contents(bundle) != data:
+                raise ValueError("bundle inventory does not match collected inventory")
         os.replace(temporary_zip, output)
         print(f"Bundle ready: {output}", file=sys.stderr, flush=True)
+        return data
 
 
 def main():
@@ -283,6 +286,11 @@ def main():
     parser.add_argument("--runtime-version-limit")
     parser.add_argument("--workers", default="4")
     parser.add_argument(
+        "--release-metadata",
+        action="store_true",
+        help="print release tag and inventory identity",
+    )
+    parser.add_argument(
         "--runtime-cache", type=Path, help="directory for verified runtime downloads"
     )
     args = parser.parse_args()
@@ -298,7 +306,9 @@ def main():
             args.runtime_version_limit is not None and args.runtime_version_limit < 1
         ):
             parser.error("workers and runtime version limit must be positive integers")
-        collect(
+        if args.release_metadata and args.runtime_version_limit is not None:
+            parser.error("release metadata requires a full inventory")
+        data = collect(
             json.loads(args.selection.read_text()),
             json.loads(args.evidence.read_text()) if args.evidence else [],
             args.output,
@@ -313,11 +323,23 @@ def main():
             if args.previous_inventory
             else None,
         )
+        if args.release_metadata:
+            if data.get("complete") is not True:
+                raise ValueError("release metadata requires a complete inventory")
+            builder = next(
+                image for image in data["images"] if image["role"] == "builder"
+            )
+            identity = inventory.inventory_identity(data)
+            print(
+                f"tag={publication.release_tag(builder['pinned'], identity)}\n"
+                f"identity={identity}"
+            )
     except (
         TypeError,
         ValueError,
         KeyError,
         OSError,
+        zipfile.BadZipFile,
         subprocess.CalledProcessError,
     ) as exc:
         parser.exit(1, f"collection error: {exc}\n")

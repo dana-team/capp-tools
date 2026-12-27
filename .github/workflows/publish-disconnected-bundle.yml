@@ -30,8 +30,7 @@ jobs:
         env:
           BUILDER: ${{ inputs.builder }}
         run: |
-          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --runtime-cache .runtime-cache --output bundle.zip
-          python3 disconnected-build/publish_disconnected_bundle.py bundle.zip >> "$GITHUB_OUTPUT"
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --runtime-cache .runtime-cache --release-metadata --output bundle.zip >> "$GITHUB_OUTPUT"
         id: bundle
       - name: Save runtime cache
         if: ${{ always() && steps.bundle.outcome != 'skipped' }}

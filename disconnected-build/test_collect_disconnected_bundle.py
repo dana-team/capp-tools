@@ -123,6 +123,51 @@ class CollectorTests(unittest.TestCase):
                         collector.main()
                     self.assertFalse(self.output.exists())
 
+    def test_release_metadata_uses_verified_inventory(self):
+        data = {
+            "platform": "linux/amd64",
+            "images": [{
+                "role": "builder",
+                "pinned": "example/builder@sha256:" + "a" * 64,
+            }],
+            "operator_artifacts": [],
+            "runtimes": {},
+            "runtime_version_limit": None,
+            "complete": True,
+        }
+        selection = Path(self.temp.name) / "selection.json"
+        selection.write_text("{}")
+        output = io.StringIO()
+        with (
+            patch("sys.argv", [
+                "collector", "--selection", str(selection), "--skip-evidence",
+                "--output", str(self.output), "--release-metadata",
+            ]),
+            patch.object(collector, "collect", return_value=data),
+            contextlib.redirect_stdout(output),
+        ):
+            collector.main()
+        identity = collector.inventory.inventory_identity(data)
+        self.assertEqual(
+            output.getvalue(),
+            f"tag={collector.publication.release_tag(data['images'][0]['pinned'], identity)}\n"
+            f"identity={identity}\n",
+        )
+
+    def test_release_metadata_rejects_limited_inventory(self):
+        with (
+            patch("sys.argv", [
+                "collector", "--selection", "selection.json", "--skip-evidence",
+                "--output", str(self.output), "--release-metadata",
+                "--runtime-version-limit", "2",
+            ]),
+            patch.object(collector, "collect") as collect,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            collector.main()
+        collect.assert_not_called()
+
     def test_collect_rejects_conflicting_archive_paths(self):
         data = copy.deepcopy(self.data)
         data["operator_artifacts"][0]["archive"] = data["images"][0]["archive"]
@@ -234,7 +279,7 @@ class TestCollectionValidation(InventoryFixture):
                 json.loads(bundle.read("release-inventory.json"))["complete"]
             )
 
-    def test_image_download_checks_archive_against_pinned_image(self):
+    def test_image_download_saves_archive(self):
         artifact = copy.deepcopy(self.images[0])
         root = self.root / "download"
 
@@ -248,6 +293,29 @@ class TestCollectionValidation(InventoryFixture):
         self.assertEqual(
             artifact["sha256"], hashlib.sha256(self.image_archive).hexdigest()
         )
+
+    def test_collector_rejects_invalid_image_before_packaging(self):
+        data = copy.deepcopy(self.data)
+        output = self.root / "bundle.zip"
+
+        def download(root, engine, kind, artifact):
+            target = root / artifact["archive"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            content = (self.root / artifact["archive"]).read_bytes()
+            target.write_bytes(content)
+            artifact["sha256"] = hashlib.sha256(content).hexdigest()
+
+        with (
+            patch.object(collector.inventory, "generate", return_value=data),
+            patch.object(collector, "_download", side_effect=download),
+            patch.object(
+                collector.inventory, "validate_image_archive",
+                side_effect=ValueError("invalid image archive"),
+            ),
+            self.assertRaisesRegex(ValueError, "invalid image archive"),
+        ):
+            collector.collect({}, data["evidence"], output, "builder", "docker", None, 2)
+        self.assertFalse(output.exists())
 
     def test_runtime_download_rejects_checksum_mismatch(self):
         artifact = copy.deepcopy(self.runtime["python"][0])

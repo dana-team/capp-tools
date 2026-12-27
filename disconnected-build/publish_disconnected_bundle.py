@@ -24,36 +24,45 @@ def release_tag(pinned, identity):
     return f"disconnected-build-{slug}-{repository_id}-sha256-{digest[:12]}-{identity}"
 
 
+def verify_bundle_contents(bundle):
+    """Verify ZIP checksums and inventory payload mappings."""
+    names = bundle.namelist()
+    if len(names) != len(set(names)) or "SHA256SUMS" not in names:
+        raise ValueError("duplicate entries or missing SHA256SUMS")
+    sums = {}
+    for line in bundle.read("SHA256SUMS").decode().splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        if not match:
+            raise ValueError("invalid checksum manifest")
+        digest, name = match.groups()
+        rel = PurePosixPath(name)
+        if (
+            name in sums
+            or rel.is_absolute()
+            or ".." in rel.parts
+            or str(rel) != name
+        ):
+            raise ValueError(f"invalid checksum entry: {name}")
+        sums[name] = digest
+    if set(sums) != set(names) - {"SHA256SUMS"}:
+        raise ValueError("checksum manifest does not cover bundle")
+    for name, expected in sums.items():
+        digest = hashlib.sha256()
+        with bundle.open(name) as payload:
+            while chunk := payload.read(1024 * 1024):
+                digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError(f"checksum mismatch: {name}")
+    data = json.loads(bundle.read(inventory._INVENTORY_NAME))
+    for _, artifact in inventory.artifact_jobs(data):
+        if sums.get(artifact["archive"]) != artifact["sha256"]:
+            raise ValueError(f"inventory checksum mismatch: {artifact['archive']}")
+    return data
+
+
 def inspect_bundle(path, *, allow_partial=False):
     with zipfile.ZipFile(path) as bundle:
-        names = bundle.namelist()
-        if len(names) != len(set(names)) or "SHA256SUMS" not in names:
-            raise ValueError("duplicate entries or missing SHA256SUMS")
-        sums = {}
-        for line in bundle.read("SHA256SUMS").decode().splitlines():
-            match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
-            if not match:
-                raise ValueError("invalid checksum manifest")
-            digest, name = match.groups()
-            rel = PurePosixPath(name)
-            if (
-                name in sums
-                or rel.is_absolute()
-                or ".." in rel.parts
-                or str(rel) != name
-            ):
-                raise ValueError(f"invalid checksum entry: {name}")
-            sums[name] = digest
-        if set(sums) != set(names) - {"SHA256SUMS"}:
-            raise ValueError("checksum manifest does not cover bundle")
-        for name, expected in sums.items():
-            digest = hashlib.sha256()
-            with bundle.open(name) as payload:
-                while chunk := payload.read(1024 * 1024):
-                    digest.update(chunk)
-            if digest.hexdigest() != expected:
-                raise ValueError(f"checksum mismatch: {name}")
-        data = json.loads(bundle.read(inventory._INVENTORY_NAME))
+        data = verify_bundle_contents(bundle)
         limit = data.get("runtime_version_limit")
         complete = data.get("complete") is True and limit is None
         partial = (
@@ -62,9 +71,6 @@ def inspect_bundle(path, *, allow_partial=False):
         )
         if not (complete or partial):
             raise ValueError("bundle is not a complete release")
-        for _, artifact in inventory.artifact_jobs(data):
-            if sums.get(artifact["archive"]) != artifact["sha256"]:
-                raise ValueError(f"inventory checksum mismatch: {artifact['archive']}")
         builders = [item for item in data["images"] if item["role"] == "builder"]
         if len(builders) != 1:
             raise ValueError("expected one builder")
