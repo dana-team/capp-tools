@@ -6,6 +6,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path, PurePosixPath
@@ -58,6 +59,7 @@ def _repository(reference):
 
 
 def _pin(engine, reference):
+    print(f"Pulling image: {reference}", file=sys.stderr, flush=True)
     _run(engine, "pull", "--platform", _PLATFORM, reference)
     details = _inspect_platform(engine, reference)
     repository = _repository(reference)
@@ -72,6 +74,7 @@ def _pin(engine, reference):
         raise ValueError(
             f"{reference}: resolved digest does not match requested digest"
         )
+    print(f"Image ready: {matches[0]}", file=sys.stderr, flush=True)
     return matches[0]
 
 

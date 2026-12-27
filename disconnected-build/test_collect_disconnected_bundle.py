@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import hashlib
 import io
@@ -41,7 +42,11 @@ class CollectorTests(unittest.TestCase):
         def validate(data, root, engine):
             data["complete"] = False
 
+        progress = io.StringIO()
+        output = io.StringIO()
         with (
+            contextlib.redirect_stderr(progress),
+            contextlib.redirect_stdout(output),
             patch.object(
                 collector.inventory, "generate", return_value=self.data
             ) as generate,
@@ -49,6 +54,16 @@ class CollectorTests(unittest.TestCase):
             patch.object(collector.inventory, "validate", side_effect=validate),
         ):
             collector.collect({}, [], self.output, "builder", "docker", 3, 2)
+        self.assertEqual(output.getvalue(), "")
+        for message in (
+            "Resolving images",
+            "Collecting 3 artifacts",
+            "Verifying collected",
+            "Creating bundle ZIP",
+            "Verifying bundle ZIP",
+            "Bundle ready",
+        ):
+            self.assertIn(message, progress.getvalue())
         generate.assert_called_once_with(
             "docker", "builder", {}, 3, pinned_builder=None, previous=None
         )

@@ -5,6 +5,7 @@ import concurrent.futures
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -39,6 +40,7 @@ def _download(root, engine, kind, artifact):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".partial")
     try:
+        print(f"Collecting {kind}: {artifact['archive']}", file=sys.stderr, flush=True)
         if kind == "image":
             # Saving by tag retains a loadable reference in Docker archives.
             source = artifact["source"].split("@", 1)[0]
@@ -63,6 +65,7 @@ def _download(root, engine, kind, artifact):
                 raise ValueError("operator checksum mismatch")
         artifact["sha256"] = inventory.file_hash(temporary, "sha256")
         os.replace(temporary, path)
+        print(f"Collected {kind}: {artifact['archive']}", file=sys.stderr, flush=True)
     except Exception as exc:
         raise ValueError(f"{artifact['source']}: {exc}") from exc
     finally:
@@ -85,6 +88,7 @@ def collect(
     output.unlink(missing_ok=True)
     if not isinstance(evidence, list):
         raise TypeError("evidence must be a JSON array")
+    print("Resolving images and runtime inventory", file=sys.stderr, flush=True)
     data = inventory.generate(
         engine,
         builder,
@@ -123,6 +127,7 @@ def collect(
         ):
             raise ValueError(f"conflicting archive path: {item['archive']}")
     paths = list(by_path)
+    print(f"Collecting {len(unique_jobs)} artifacts", file=sys.stderr, flush=True)
     with tempfile.TemporaryDirectory(
         prefix=".disconnected-", dir=output.parent
     ) as directory:
@@ -137,6 +142,7 @@ def collect(
         for item in artifacts:
             item["sha256"] = by_path[item["archive"]]["sha256"]
         data["evidence"] = evidence
+        print("Verifying collected artifacts", file=sys.stderr, flush=True)
         try:
             if require_evidence:
                 inventory.validate(data, root, engine)
@@ -156,15 +162,18 @@ def collect(
             )
         )
         temporary_zip = root / "bundle.zip"
+        print("Creating bundle ZIP", file=sys.stderr, flush=True)
         with zipfile.ZipFile(
             temporary_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True
         ) as bundle:
             for name in names + ["SHA256SUMS"]:
                 bundle.write(root / name, name)
         with zipfile.ZipFile(temporary_zip) as bundle:
+            print("Verifying bundle ZIP", file=sys.stderr, flush=True)
             if bad := bundle.testzip():
                 raise ValueError(f"ZIP checksum mismatch: {bad}")
         os.replace(temporary_zip, output)
+        print(f"Bundle ready: {output}", file=sys.stderr, flush=True)
 
 
 def main():
