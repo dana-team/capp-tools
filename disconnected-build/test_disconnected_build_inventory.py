@@ -341,6 +341,41 @@ class InventoryTests(InventoryFixture):
         ):
             self.validate(copy.deepcopy(self.data))
 
+    def test_accepts_index_image_id_with_matching_config(self):
+        manifest = json.dumps({"config": {"digest": self.image_id}}).encode()
+        manifest_id = "sha256:" + hashlib.sha256(manifest).hexdigest()
+        index = json.dumps({"manifests": [{
+            "digest": manifest_id,
+            "platform": {"os": "linux", "architecture": "amd64"},
+        }]}).encode()
+        index_id = "sha256:" + hashlib.sha256(index).hexdigest()
+        path = self.root / self.images[0]["archive"]
+        with tarfile.open(path, "a") as archive:
+            for digest, content in ((manifest_id, manifest), (index_id, index)):
+                member = tarfile.TarInfo("blobs/sha256/" + digest[7:])
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        with patch.object(inventory, "_inspect", return_value={
+            "Id": index_id, "Os": "linux", "Architecture": "amd64",
+        }):
+            inventory.validate_image_archive(path, "docker", self.images[0])
+
+    def test_rejects_index_image_id_with_different_config(self):
+        manifest = json.dumps({"config": {"digest": "sha256:" + "f" * 64}}).encode()
+        manifest_id = "sha256:" + hashlib.sha256(manifest).hexdigest()
+        path = self.root / self.images[0]["archive"]
+        with tarfile.open(path, "a") as archive:
+            member = tarfile.TarInfo("blobs/sha256/" + manifest_id[7:])
+            member.size = len(manifest)
+            archive.addfile(member, io.BytesIO(manifest))
+        with (
+            patch.object(inventory, "_inspect", return_value={
+                "Id": manifest_id, "Os": "linux", "Architecture": "amd64",
+            }),
+            self.assertRaisesRegex(ValueError, "config does not match"),
+        ):
+            inventory.validate_image_archive(path, "docker", self.images[0])
+
     def test_rejects_archive_without_reference_to_pinned_repository(self):
         source = io.BytesIO(self.image_archive)
         target = io.BytesIO()

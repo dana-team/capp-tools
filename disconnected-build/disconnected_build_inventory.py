@@ -248,6 +248,34 @@ def verify_runtime_checksum(path, artifact):
         raise ValueError(f"runtime checksum mismatch: {artifact['source']}")
 
 
+def _manifest_contains_config(archive, image_id, config_id):
+    pending = [image_id]
+    visited = set()
+    while pending:
+        digest = pending.pop()
+        if digest in visited or not DIGEST.fullmatch(digest):
+            continue
+        visited.add(digest)
+        try:
+            content = archive.extractfile("blobs/sha256/" + digest[7:]).read()
+            if "sha256:" + hashlib.sha256(content).hexdigest() != digest:
+                continue
+            manifest = json.loads(content)
+            if manifest.get("config", {}).get("digest") == config_id:
+                return True
+            for descriptor in manifest.get("manifests", []):
+                platform = descriptor.get("platform", {})
+                if platform and (
+                    platform.get("os") != _PLATFORM_OS
+                    or platform.get("architecture") != _PLATFORM_ARCH
+                ):
+                    continue
+                pending.append(descriptor.get("digest", ""))
+        except (KeyError, AttributeError, TypeError, json.JSONDecodeError):
+            continue
+    return False
+
+
 def validate_image_archive(path, engine, image):
     details = _inspect_platform(engine, image["pinned"])
     try:
@@ -280,7 +308,10 @@ def validate_image_archive(path, engine, image):
             config_bytes = archive.extractfile(entry["Config"]).read()
             config = json.loads(config_bytes)
             config_id = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
-            if config_id != details.get("Id"):
+            image_id = details.get("Id", "")
+            if config_id != image_id and not _manifest_contains_config(
+                archive, image_id, config_id
+            ):
                 raise ValueError("image config does not match pinned image")
             if (
                 config.get("os") != _PLATFORM_OS
