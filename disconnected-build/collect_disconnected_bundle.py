@@ -26,15 +26,22 @@ _CACHE_LOCK = threading.Lock()
 
 _README = """# Disconnected build bundle
 
-Import the image archives into the internal registry. The `images/` directory
-contains the builder, run, and selected build infrastructure images.
+After extracting this ZIP, verify its contents from the extracted directory:
 
-Upload the archives in `runtime/` to the S3 runtime bucket using the full
-mirror object paths in `release-inventory.json`. Preserve those paths so the
-pinned buildpacks can locate the archives.
+```sh
+sha256sum -c SHA256SUMS
+```
 
-The inventory is authoritative for artifact identities, checksums, and exact
-destinations.
+- `images/` contains the builder, run, and selected build infrastructure image
+  archives. Load them and import them into the internal registry.
+- `runtime/` contains runtime and buildpack dependency archives. Upload each
+  archive to the S3 runtime bucket using its full mirror object path, including
+  the original host and path, so the pinned buildpacks can locate it.
+
+Use `release-inventory.json` as the authority for artifact identities,
+checksums, archive paths, and exact registry and runtime mirror destinations.
+The platform must configure its build strategies and mirrors to use those
+internal destinations.
 """
 
 

@@ -82,7 +82,15 @@ class CollectorTests(unittest.TestCase):
             )
             readme = bundle.read("README.md").decode()
             for text in (
-                "images/", "runtime/", "S3", "release-inventory.json", "full"
+                "images/",
+                "internal registry",
+                "runtime/",
+                "S3 runtime bucket",
+                "full mirror object path",
+                "original host and path",
+                "release-inventory.json",
+                "checksums",
+                "sha256sum -c SHA256SUMS",
             ):
                 self.assertIn(text, readme)
 
