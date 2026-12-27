@@ -10,13 +10,15 @@ from pathlib import PurePosixPath
 import disconnected_build_inventory as inventory
 
 
-def release_tag(pinned):
+def release_tag(pinned, identity):
     match = re.fullmatch(r"([^@]+)@sha256:([0-9a-f]{64})", pinned)
     if not match:
         raise ValueError("invalid pinned builder")
     repository, digest = match.groups()
+    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+        raise ValueError("invalid inventory identity")
     repository_id = repository.encode("utf-8").hex()
-    return f"disconnected-build-{repository_id}-sha256-{digest[:12]}"
+    return f"disconnected-build-{repository_id}-sha256-{digest[:12]}-{identity}"
 
 
 def inspect_bundle(path):
@@ -60,7 +62,8 @@ def inspect_bundle(path):
         builders = [item for item in data["images"] if item["role"] == "builder"]
         if len(builders) != 1:
             raise ValueError("expected one builder")
-        return release_tag(builders[0]["pinned"]), inventory.inventory_identity(data)
+        identity = inventory.inventory_identity(data)
+        return release_tag(builders[0]["pinned"], identity), identity
 
 
 def main():

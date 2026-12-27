@@ -67,7 +67,7 @@ class CollectorTests(unittest.TestCase):
             )
             readme = bundle.read("README.md").decode()
             for text in (
-                "images/", "operator", "runtime/", "S3", "release-inventory.json", "full"
+                "images/", "runtime/", "S3", "release-inventory.json", "full"
             ):
                 self.assertIn(text, readme)
 

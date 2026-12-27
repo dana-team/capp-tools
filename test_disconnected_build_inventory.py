@@ -60,7 +60,7 @@ class InventoryTests(InventoryFixture):
 
     def test_generate_includes_pinned_builder_run_and_selected_images(self):
         selection = {
-            "images": [self.images[0]],
+            "images": [self.images[0], self.images[1], self.images[2], self.images[3]],
             "builder_destination": "internal/builder",
             "run_destination": "internal/run",
             "operator_artifacts": self.operators,
@@ -84,8 +84,9 @@ class InventoryTests(InventoryFixture):
             )
         self.assertEqual(
             [image["role"] for image in result["images"]],
-            ["builds-operator", "builder", "run"],
+            ["strategy", "builder", "run"],
         )
+        self.assertEqual(result["operator_artifacts"], [])
         self.assertEqual(
             result["images"][-1]["source"], self.metadata["stack"]["runImage"]["image"]
         )
@@ -96,7 +97,7 @@ class InventoryTests(InventoryFixture):
         builder = "example/builder-jammy-full:latest"
         pinned_builder = self.pin
         run = self.metadata["stack"]["runImage"]["image"]
-        selected = self.images[0]
+        selected = self.images[2]
         selection = {
             "images": [selected],
             "builder_destination": "internal/builder",
@@ -151,13 +152,13 @@ class InventoryTests(InventoryFixture):
     def test_generate_rejects_incompatible_previous_images(self):
         builder = "example/builder-jammy-full:latest"
         selection = {
-            "images": [self.images[0]],
+            "images": [self.images[2]],
             "builder_destination": "internal/builder",
             "run_destination": "internal/run",
             "operator_artifacts": self.operators,
         }
         previous = {"images": [
-            copy.deepcopy(self.images[0]),
+            copy.deepcopy(self.images[2]),
             {"role": "builder", "archive": "images/builder.tar", "source": builder, "pinned": self.pin},
             {"role": "run", "archive": "images/run.tar", "source": self.metadata["stack"]["runImage"]["image"], "pinned": "run@sha256:" + "c" * 64},
         ]}
@@ -481,6 +482,26 @@ class InventoryTests(InventoryFixture):
             with self.assertRaises(ValueError):
                 self.validate(data)
             self.assertFalse(data["complete"])
+
+    def test_complete_does_not_require_builds_operator(self):
+        self.data["images"] = [
+            item for item in self.data["images"]
+            if item["role"] not in {"builds-operator", "image-builder-operator", "helper"}
+        ]
+        self.data["operator_artifacts"] = []
+        self.add_evidence()
+        self.assertTrue(self.validate(self.data)["complete"])
+
+    def test_validation_without_evidence_completes_collection(self):
+        data = copy.deepcopy(self.data)
+        data["evidence"] = []
+        with patch.object(
+            inventory,
+            "_builder_metadata",
+            return_value=(self.metadata, self.order, self.buildpacks),
+        ):
+            result = inventory.validate(data, self.root, "docker", require_evidence=False)
+        self.assertTrue(result["complete"])
 
     def test_rejects_runtime_checksum_mismatch(self):
         artifact = self.runtime["python"][0]

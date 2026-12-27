@@ -95,15 +95,22 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(
             tag,
             "disconnected-build-6578616d706c652e6f72672f7465616d2f6275696c646572"
-            "-sha256-aaaaaaaaaaaa",
+            "-sha256-aaaaaaaaaaaa-" + identity,
         )
         self.assertEqual(len(identity), 64)
 
     def test_release_tag_distinguishes_repository_punctuation(self):
         digest = "@sha256:" + "a" * 64
         self.assertNotEqual(
-            publication.release_tag("example.org/team/builder" + digest),
-            publication.release_tag("example-org/team/builder" + digest),
+            publication.release_tag("example.org/team/builder" + digest, "b" * 64),
+            publication.release_tag("example-org/team/builder" + digest, "b" * 64),
+        )
+
+    def test_release_tag_distinguishes_inventory(self):
+        builder = "example.org/builder@sha256:" + "a" * 64
+        self.assertNotEqual(
+            publication.release_tag(builder, "b" * 64),
+            publication.release_tag(builder, "c" * 64),
         )
 
     def test_partial_bundle_rejected(self):

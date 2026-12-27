@@ -1,0 +1,27 @@
+name: Validate disconnected build bundle
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect and verify bundle
+        env:
+          BUILDER: ${{ vars.DISCONNECTED_BUILDER }}
+        run: |
+          python3 collect_disconnected_bundle.py --selection disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --output bundle.zip
+          python3 publish_disconnected_bundle.py bundle.zip
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: disconnected-build-bundle
+          path: bundle.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

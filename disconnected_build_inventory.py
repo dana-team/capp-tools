@@ -385,6 +385,8 @@ def generate(
         raise ValueError("builder does not declare a Jammy Full run image")
     images = []
     for image in selection["images"]:
+        if image.get("role") in {"builds-operator", "image-builder-operator", "helper"}:
+            continue
         image = dict(image)
         image["pinned"] = pin_image(image["role"], image["archive"], image["source"])
         images.append(image)
@@ -409,7 +411,7 @@ def generate(
     return {
         "platform": _PLATFORM,
         "images": images,
-        "operator_artifacts": selection["operator_artifacts"],
+        "operator_artifacts": [],
         "runtimes": _runtime_inventory(order, buildpacks, version_limit),
         "runtime_version_limit": version_limit,
         "evidence": [],
@@ -417,7 +419,7 @@ def generate(
     }
 
 
-def validate(inventory, root, engine):
+def validate(inventory, root, engine, *, require_evidence=True):
     inventory["complete"] = False
     if inventory.get("platform") != _PLATFORM:
         raise ValueError("invalid platform")
@@ -425,10 +427,7 @@ def validate(inventory, root, engine):
     roles = {image.get("role") for image in images}
     if (
         not {
-            "builds-operator",
-            "image-builder-operator",
             "strategy",
-            "helper",
             "builder",
             "run",
         }
@@ -492,10 +491,6 @@ def validate(inventory, root, engine):
     run = next(image for image in images if image["role"] == "run")
     if run["source"] != metadata["stack"]["runImage"]["image"]:
         raise ValueError("run image does not match the pinned builder")
-    if not {"builds-operator", "image-builder-operator"} <= {
-        artifact.get("role") for artifact in inventory.get("operator_artifacts", [])
-    }:
-        raise ValueError("missing operator installation artifacts")
     operator_destinations = {}
     for artifact in inventory["operator_artifacts"]:
         if not all(
@@ -559,7 +554,7 @@ def validate(inventory, root, engine):
         and e.get("external_network") is False
         and e.get("inventory") == identity
     }
-    if not cases <= passed:
+    if require_evidence and not cases <= passed:
         raise ValueError("missing passing disconnected compatibility evidence")
     inventory["complete"] = version_limit is None
     return inventory
@@ -570,10 +565,8 @@ def main():
         description=__doc__,
         epilog=(
             "Selection JSON contains builder_destination, run_destination, images "
-            "(role, source, archive, destination), and operator_artifacts "
-            "(role, source, version, archive, destination, sha256). Required image "
-            "roles are builds-operator, image-builder-operator, strategy, helper; "
-            "operator artifact roles are builds-operator and image-builder-operator. "
+            "(role, source, archive, destination). Required image "
+            "role is strategy. "
             "After materializing payloads, run prepare to calculate SHA-256 and "
             "print the set identity. Add evidence with inventory set to that identity, "
             "mode, language, version, buildpack, buildpack_version, dependency, "

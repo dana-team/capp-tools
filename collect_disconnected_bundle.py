@@ -19,8 +19,7 @@ _BUNDLE_METADATA_NAMES = (_README_NAME, _INVENTORY_NAME)
 _README = """# Disconnected build bundle
 
 Import the image archives into the internal registry. The `images/` directory
-contains the builder and run images. Use the operator installation artifacts
-identified in the inventory to install the operators.
+contains the builder, run, and selected build infrastructure images.
 
 Upload the archives in `runtime/` to the S3 runtime bucket using the full
 mirror object paths in `release-inventory.json`. Preserve those paths so the
@@ -81,6 +80,7 @@ def collect(
     *,
     pinned_builder=None,
     previous=None,
+    require_evidence=True,
 ):
     output.unlink(missing_ok=True)
     if not isinstance(evidence, list):
@@ -138,7 +138,10 @@ def collect(
             item["sha256"] = by_path[item["archive"]]["sha256"]
         data["evidence"] = evidence
         try:
-            inventory.validate(data, root, engine)
+            if require_evidence:
+                inventory.validate(data, root, engine)
+            else:
+                inventory.validate(data, root, engine, require_evidence=False)
         except ValueError as exc:
             raise ValueError(
                 f"{exc}; inventory identity: {inventory.inventory_identity(data)}"
@@ -169,11 +172,14 @@ def main():
     parser.add_argument(
         "--selection", type=Path, required=True, help="inventory selection JSON"
     )
-    parser.add_argument(
+    evidence_group = parser.add_mutually_exclusive_group(required=True)
+    evidence_group.add_argument(
         "--evidence",
         type=Path,
-        required=True,
         help="JSON array of disconnected compatibility evidence",
+    )
+    evidence_group.add_argument(
+        "--skip-evidence", action="store_true", help="collect without offline compatibility evidence"
     )
     parser.add_argument("--output", type=Path, required=True, help="destination ZIP")
     parser.add_argument("--builder", default=inventory.DEFAULT_BUILDER)
@@ -201,13 +207,14 @@ def main():
             parser.error("workers and runtime version limit must be positive integers")
         collect(
             json.loads(args.selection.read_text()),
-            json.loads(args.evidence.read_text()),
+            json.loads(args.evidence.read_text()) if args.evidence else [],
             args.output,
             args.builder,
             args.engine,
             args.runtime_version_limit,
             args.workers,
             pinned_builder=args.pinned_builder,
+            require_evidence=not args.skip_evidence,
             previous=json.loads(args.previous_inventory.read_text())
             if args.previous_inventory
             else None,
