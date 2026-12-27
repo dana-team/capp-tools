@@ -20,13 +20,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Restore runtime cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runtime-cache
+          key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: disconnected-runtimes-v1-${{ runner.os }}-
       - name: Collect and verify complete bundle
         env:
           BUILDER: ${{ inputs.builder }}
         run: |
-          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --output bundle.zip
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --runtime-cache .runtime-cache --output bundle.zip
           python3 disconnected-build/publish_disconnected_bundle.py bundle.zip >> "$GITHUB_OUTPUT"
         id: bundle
+      - name: Save runtime cache
+        if: ${{ always() && steps.bundle.outcome != 'skipped' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runtime-cache
+          key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload and verify public download
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.DISCONNECTED_STORAGE_ACCESS_KEY_ID }}

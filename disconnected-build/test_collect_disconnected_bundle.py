@@ -253,6 +253,83 @@ class TestCollectionValidation(InventoryFixture):
             collector._download(root, "docker", "runtime", artifact)
         self.assertFalse((root / artifact["archive"]).exists())
 
+    def test_runtime_cache_verifies_hits_and_replaces_corrupt_files(self):
+        artifact = copy.deepcopy(self.runtime["python"][0])
+        root = self.root / "download"
+        cache = self.root / "cache"
+        with patch.object(
+            collector.urllib.request, "urlopen", return_value=io.BytesIO(self.content)
+        ) as download:
+            collector._download(root, "docker", "runtime", artifact, cache)
+            download.assert_called_once()
+        with patch.object(collector.urllib.request, "urlopen") as download:
+            collector._download(root, "docker", "runtime", artifact, cache)
+            download.assert_not_called()
+        next(cache.iterdir()).write_bytes(b"corrupt")
+        with patch.object(
+            collector.urllib.request, "urlopen", return_value=io.BytesIO(self.content)
+        ) as download:
+            collector._download(root, "docker", "runtime", artifact, cache)
+            download.assert_called_once()
+        self.assertEqual(next(cache.iterdir()).read_bytes(), self.content)
+
+    def test_runtime_cache_respects_size_limit(self):
+        artifact = copy.deepcopy(self.runtime["python"][0])
+        cache = self.root / "cache"
+        with (
+            patch.object(collector, "_CACHE_LIMIT", 0),
+            patch.object(
+                collector.urllib.request, "urlopen", return_value=io.BytesIO(self.content)
+            ),
+        ):
+            collector._download(
+                self.root / "download", "docker", "runtime", artifact, cache
+            )
+        self.assertEqual(list(cache.iterdir()), [])
+
+    def test_missing_apache_runtime_uses_archive_with_checksum_verification(self):
+        source = "https://downloads.apache.org/tomcat/example.tar.gz"
+        fallback = "https://archive.apache.org/dist/tomcat/example.tar.gz"
+        for payload in (self.content, b"wrong"):
+            with self.subTest(payload=payload):
+                artifact = copy.deepcopy(self.runtime["python"][0])
+                artifact["source"] = source
+                root = self.root / "download"
+                error = collector.urllib.error.HTTPError(
+                    source, 404, "missing", {}, None
+                )
+                with patch.object(
+                    collector.urllib.request,
+                    "urlopen",
+                    side_effect=[error, io.BytesIO(payload)],
+                ) as urlopen:
+                    if payload == self.content:
+                        collector._download(root, "docker", "runtime", artifact)
+                        self.assertEqual(
+                            (root / artifact["archive"]).read_bytes(), payload
+                        )
+                    else:
+                        with self.assertRaisesRegex(
+                            ValueError, "runtime checksum mismatch"
+                        ):
+                            collector._download(root, "docker", "runtime", artifact)
+                    self.assertEqual(
+                        [call.args[0] for call in urlopen.call_args_list],
+                        [source, fallback],
+                    )
+
+    def test_apache_archive_is_not_used_for_other_errors(self):
+        source = "https://downloads.apache.org/tomcat/example.tar.gz"
+        error = collector.urllib.error.HTTPError(source, 403, "forbidden", {}, None)
+        with (
+            patch.object(
+                collector.urllib.request, "urlopen", side_effect=error
+            ) as urlopen,
+            self.assertRaises(collector.urllib.error.HTTPError),
+        ):
+            collector._open_artifact("runtime", source)
+        urlopen.assert_called_once_with(source)
+
     def test_operator_download_rejects_checksum_mismatch(self):
         artifact = {
             "source": "https://example/operator",

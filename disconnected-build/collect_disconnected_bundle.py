@@ -2,11 +2,16 @@
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -16,6 +21,8 @@ import disconnected_build_inventory as inventory
 _README_NAME = "README.md"
 _INVENTORY_NAME = inventory._INVENTORY_NAME
 _BUNDLE_METADATA_NAMES = (_README_NAME, _INVENTORY_NAME)
+_CACHE_LIMIT = 3 * 1024**3
+_CACHE_LOCK = threading.Lock()
 
 _README = """# Disconnected build bundle
 
@@ -35,7 +42,27 @@ def _artifacts(data):
     return [item for _, item in inventory.artifact_jobs(data)]
 
 
-def _download(root, engine, kind, artifact):
+def _open_artifact(kind, source):
+    try:
+        return urllib.request.urlopen(source)
+    except urllib.error.HTTPError as exc:
+        url = urllib.parse.urlsplit(source)
+        if not (
+            kind == "runtime"
+            and exc.code == 404
+            and url.scheme == "https"
+            and url.netloc == "downloads.apache.org"
+        ):
+            raise
+        exc.close()
+        fallback = urllib.parse.urlunsplit(
+            ("https", "archive.apache.org", "/dist" + url.path, url.query, "")
+        )
+        print("Retrying from Apache archive", file=sys.stderr, flush=True)
+        return urllib.request.urlopen(fallback)
+
+
+def _download(root, engine, kind, artifact, runtime_cache=None):
     path = root / artifact["archive"]
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".partial")
@@ -53,14 +80,58 @@ def _download(root, engine, kind, artifact):
             subprocess.run(command + ["-o", str(temporary), source], check=True)
             inventory.validate_image_archive(temporary, engine, artifact)
         else:
-            with (
-                urllib.request.urlopen(artifact["source"]) as response,
-                temporary.open("wb") as target,
-            ):
-                while chunk := response.read(1024 * 1024):
-                    target.write(chunk)
+            cache_entry = None
+            if kind == "runtime" and runtime_cache is not None:
+                cache_entry = runtime_cache / hashlib.sha256(
+                    artifact["upstream_checksum"].encode()
+                ).hexdigest()
+            cache_hit = False
+            if cache_entry is not None and cache_entry.is_file():
+                try:
+                    shutil.copyfile(cache_entry, temporary)
+                    inventory.verify_runtime_checksum(temporary, artifact)
+                    cache_hit = True
+                    print(
+                        f"Runtime cache hit: {artifact['archive']}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                except (OSError, ValueError):
+                    temporary.unlink(missing_ok=True)
+            if not cache_hit:
+                with (
+                    _open_artifact(kind, artifact["source"]) as response,
+                    temporary.open("wb") as target,
+                ):
+                    while chunk := response.read(1024 * 1024):
+                        target.write(chunk)
             if kind == "runtime":
                 inventory.verify_runtime_checksum(temporary, artifact)
+                if cache_entry is not None and not cache_hit:
+                    try:
+                        with _CACHE_LOCK:
+                            runtime_cache.mkdir(parents=True, exist_ok=True)
+                            cache_entry.unlink(missing_ok=True)
+                            cache_size = sum(
+                                p.stat().st_size for p in runtime_cache.iterdir()
+                                if p.is_file()
+                            )
+                            if cache_size + temporary.stat().st_size <= _CACHE_LIMIT:
+                                with tempfile.NamedTemporaryFile(
+                                    dir=runtime_cache, delete=False
+                                ) as cache_file:
+                                    cache_temp = Path(cache_file.name)
+                                try:
+                                    shutil.copyfile(temporary, cache_temp)
+                                    os.replace(cache_temp, cache_entry)
+                                finally:
+                                    cache_temp.unlink(missing_ok=True)
+                    except OSError as exc:
+                        print(
+                            f"Runtime cache unavailable: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
             elif inventory.file_hash(temporary, "sha256") != artifact["sha256"]:
                 raise ValueError("operator checksum mismatch")
         artifact["sha256"] = inventory.file_hash(temporary, "sha256")
@@ -84,6 +155,7 @@ def collect(
     pinned_builder=None,
     previous=None,
     require_evidence=True,
+    runtime_cache=None,
 ):
     output.unlink(missing_ok=True)
     if not isinstance(evidence, list):
@@ -134,7 +206,9 @@ def collect(
         root = Path(directory)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
-                pool.submit(_download, root, engine, kind, item)
+                pool.submit(_download, root, engine, kind, item, runtime_cache)
+                if runtime_cache is not None
+                else pool.submit(_download, root, engine, kind, item)
                 for kind, item in unique_jobs
             ]
             for future in concurrent.futures.as_completed(futures):
@@ -201,6 +275,9 @@ def main():
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
     parser.add_argument("--runtime-version-limit")
     parser.add_argument("--workers", default="4")
+    parser.add_argument(
+        "--runtime-cache", type=Path, help="directory for verified runtime downloads"
+    )
     args = parser.parse_args()
     try:
         args.output.unlink(missing_ok=True)
@@ -224,6 +301,7 @@ def main():
             args.workers,
             pinned_builder=args.pinned_builder,
             require_evidence=not args.skip_evidence,
+            runtime_cache=args.runtime_cache,
             previous=json.loads(args.previous_inventory.read_text())
             if args.previous_inventory
             else None,

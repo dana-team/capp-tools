@@ -11,12 +11,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Restore runtime cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runtime-cache
+          key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: disconnected-runtimes-v1-${{ runner.os }}-
       - name: Collect and verify bundle
+        id: collect
         env:
           BUILDER: ${{ vars.DISCONNECTED_BUILDER }}
         run: |
-          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --output bundle.zip
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --runtime-cache .runtime-cache --output bundle.zip
           python3 disconnected-build/publish_disconnected_bundle.py bundle.zip
+      - name: Save runtime cache
+        if: ${{ always() && steps.collect.outcome != 'skipped' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runtime-cache
+          key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload bundle
         uses: actions/upload-artifact@v4
         with:
