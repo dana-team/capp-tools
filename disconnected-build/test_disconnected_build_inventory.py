@@ -1,4 +1,5 @@
 import copy
+import gzip
 import hashlib
 import io
 import json
@@ -417,6 +418,29 @@ class InventoryTests(InventoryFixture):
         self.add_evidence()
         with self.assertRaisesRegex(ValueError, "image layer does not match"):
             self.validate(copy.deepcopy(self.data))
+
+    def test_validates_compressed_image_layers(self):
+        for modified in (False, True):
+            with self.subTest(modified=modified):
+                source = io.BytesIO(self.image_archive)
+                target = io.BytesIO()
+                with (
+                    tarfile.open(fileobj=source) as original,
+                    tarfile.open(fileobj=target, mode="w") as changed,
+                ):
+                    for member in original:
+                        content = original.extractfile(member).read()
+                        if member.name == "layer.tar":
+                            content = gzip.compress(b"modified" if modified else content)
+                            member.size = len(content)
+                        changed.addfile(member, io.BytesIO(content))
+                path = self.root / self.images[0]["archive"]
+                path.write_bytes(target.getvalue())
+                if modified:
+                    with self.assertRaisesRegex(ValueError, "layer does not match"):
+                        inventory.validate_image_archive(path, "docker", self.images[0])
+                else:
+                    inventory.validate_image_archive(path, "docker", self.images[0])
 
     def test_runtime_inventory_does_not_use_another_language_root(self):
         python = self.buildpacks[("paketo-buildpacks/python-runtime", "1")]

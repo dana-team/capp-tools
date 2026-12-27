@@ -1,6 +1,7 @@
 """Build and validate an inventory for a pinned disconnected build release."""
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -327,8 +328,12 @@ def validate_image_archive(path, engine, image):
             for name, expected in zip(entry["Layers"], diff_ids):
                 digest = hashlib.sha256()
                 with archive.extractfile(name) as layer:
-                    for chunk in iter(lambda: layer.read(1024 * 1024), b""):
-                        digest.update(chunk)
+                    magic = layer.read(2)
+                    layer.seek(0)
+                    stream = gzip.GzipFile(fileobj=layer) if magic == b"\x1f\x8b" else layer
+                    with stream:
+                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                            digest.update(chunk)
                 if "sha256:" + digest.hexdigest() != expected:
                     raise ValueError("image layer does not match config")
     except (
@@ -336,6 +341,8 @@ def validate_image_archive(path, engine, image):
         KeyError,
         TypeError,
         IndexError,
+        OSError,
+        EOFError,
         json.JSONDecodeError,
     ) as exc:
         raise ValueError(f"invalid image archive: {path}") from exc
