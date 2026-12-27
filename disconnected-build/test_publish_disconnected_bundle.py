@@ -94,8 +94,9 @@ class PublicationTests(unittest.TestCase):
         tag, identity = publication.inspect_bundle(self.bundle)
         self.assertEqual(
             tag,
-            "disconnected-build-6578616d706c652e6f72672f7465616d2f6275696c646572"
-            "-sha256-aaaaaaaaaaaa-" + identity,
+            "disconnected-build-example-org-team-builder-"
+            + hashlib.sha256(b"example.org/team/builder").hexdigest()[:12]
+            + "-sha256-aaaaaaaaaaaa-" + identity,
         )
         self.assertEqual(len(identity), 64)
 
@@ -118,6 +119,15 @@ class PublicationTests(unittest.TestCase):
         self.write_bundle()
         with self.assertRaisesRegex(ValueError, "not a complete release"):
             publication.inspect_bundle(self.bundle)
+
+    def test_partial_bundle_requires_explicit_opt_in(self):
+        self.data["runtime_version_limit"] = 2
+        self.data["complete"] = False
+        self.write_bundle()
+        with self.assertRaisesRegex(ValueError, "not a complete release"):
+            publication.inspect_bundle(self.bundle)
+        tag, identity = publication.inspect_bundle(self.bundle, allow_partial=True)
+        self.assertIn(identity, tag)
 
     def test_inventory_payload_mismatch_rejected(self):
         self.write_bundle(b"changed")

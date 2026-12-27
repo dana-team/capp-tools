@@ -17,11 +17,14 @@ def release_tag(pinned, identity):
     repository, digest = match.groups()
     if not re.fullmatch(r"[0-9a-f]{64}", identity):
         raise ValueError("invalid inventory identity")
-    repository_id = repository.encode("utf-8").hex()
-    return f"disconnected-build-{repository_id}-sha256-{digest[:12]}-{identity}"
+    slug = re.sub(r"[^a-z0-9]+", "-", repository.lower()).strip("-")[:80].rstrip("-")
+    if not slug:
+        raise ValueError("invalid builder repository")
+    repository_id = hashlib.sha256(repository.encode()).hexdigest()[:12]
+    return f"disconnected-build-{slug}-{repository_id}-sha256-{digest[:12]}-{identity}"
 
 
-def inspect_bundle(path):
+def inspect_bundle(path, *, allow_partial=False):
     with zipfile.ZipFile(path) as bundle:
         names = bundle.namelist()
         if len(names) != len(set(names)) or "SHA256SUMS" not in names:
@@ -51,10 +54,13 @@ def inspect_bundle(path):
             if digest.hexdigest() != expected:
                 raise ValueError(f"checksum mismatch: {name}")
         data = json.loads(bundle.read(inventory._INVENTORY_NAME))
-        if (
-            data.get("complete") is not True
-            or data.get("runtime_version_limit") is not None
-        ):
+        limit = data.get("runtime_version_limit")
+        complete = data.get("complete") is True and limit is None
+        partial = (
+            allow_partial and data.get("complete") is False
+            and type(limit) is int and limit > 0
+        )
+        if not (complete or partial):
             raise ValueError("bundle is not a complete release")
         for _, artifact in inventory.artifact_jobs(data):
             if sums.get(artifact["archive"]) != artifact["sha256"]:
@@ -69,9 +75,10 @@ def inspect_bundle(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle")
+    parser.add_argument("--allow-partial", action="store_true")
     args = parser.parse_args()
     try:
-        tag, identity = inspect_bundle(args.bundle)
+        tag, identity = inspect_bundle(args.bundle, allow_partial=args.allow_partial)
         print(f"tag={tag}\nidentity={identity}")
     except (ValueError, KeyError, OSError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"bundle verification error: {exc}\n")
