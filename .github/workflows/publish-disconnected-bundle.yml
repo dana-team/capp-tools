@@ -1,0 +1,96 @@
+name: Publish disconnected build bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: Repository path to the pinned release selection JSON
+        required: true
+      evidence:
+        description: Repository path to the matching disconnected evidence JSON
+        required: true
+      builder:
+        description: Jammy Full builder image reference
+        default: paketobuildpacks/builder-jammy-full:latest
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-disconnected-bundle
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve builder and find previous release
+        id: previous
+        env:
+          BUILDER: ${{ inputs.builder }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 -c 'import os; import disconnected_build_inventory as i; import publish_disconnected_bundle as p; pin = i._pin("docker", os.environ["BUILDER"]); open("builder-pin.txt", "w").write(pin); print("tag=" + p.release_tag(pin))' >> "$GITHUB_OUTPUT"
+          tag=$(python3 -c 'import publish_disconnected_bundle as p; print(p.release_tag(open("builder-pin.txt").read()))')
+          status=$(curl --silent --show-error --output release.json --write-out '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/tags/$tag")
+          if [ "$status" = 200 ]; then
+            python3 -c 'import json, re; body = json.load(open("release.json"))["body"] or ""; match = re.search(r"^\[Download the disconnected bundle\]\((https://[^\s)]+)\)$", body, re.M); assert match, "existing release lacks a download link"; print(match.group(1))' > previous-url.txt
+            curl --fail --silent --show-error --location "$(cat previous-url.txt)" -o previous.zip
+            python3 -c 'import json, zipfile; import publish_disconnected_bundle as p; tag, identity = p.inspect_bundle("previous.zip"); body = json.load(open("release.json"))["body"] or ""; assert "Inventory identity: " + identity in body.splitlines(), "previous release identity mismatch"; assert tag == p.release_tag(open("builder-pin.txt").read()), "previous builder identity mismatch"; data = zipfile.ZipFile("previous.zip").read("release-inventory.json"); open("previous-inventory.json", "wb").write(data)'
+          elif [ "$status" != 404 ]; then
+            echo "Could not inspect existing release (HTTP $status)" >&2
+            exit 1
+          fi
+      - name: Collect and verify complete bundle
+        env:
+          SELECTION: ${{ inputs.selection }}
+          EVIDENCE: ${{ inputs.evidence }}
+          BUILDER: ${{ inputs.builder }}
+        run: |
+          previous=()
+          if [ -f previous-inventory.json ]; then
+            previous=(--previous-inventory previous-inventory.json)
+          fi
+          python3 collect_disconnected_bundle.py --selection "$SELECTION" --evidence "$EVIDENCE" --builder "$BUILDER" --pinned-builder "$(cat builder-pin.txt)" "${previous[@]}" --output bundle.zip
+          python3 publish_disconnected_bundle.py bundle.zip >> "$GITHUB_OUTPUT"
+          if [ -f previous-inventory.json ]; then
+            python3 -c 'import json, os; import disconnected_build_inventory as i; expected = "Inventory identity: " + i.inventory_identity(json.load(open("previous-inventory.json"))); assert expected in (json.load(open("release.json"))["body"] or "").splitlines()'
+            python3 -c 'import json; import disconnected_build_inventory as i; import publish_disconnected_bundle as p; assert p.inspect_bundle("bundle.zip")[1] == i.inventory_identity(json.load(open("previous-inventory.json"))), "collected inventory differs from previous release"'
+          fi
+        id: bundle
+      - name: Upload and verify public download
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DISCONNECTED_STORAGE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DISCONNECTED_STORAGE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.DISCONNECTED_STORAGE_REGION }}
+          BUCKET: ${{ vars.DISCONNECTED_STORAGE_BUCKET }}
+          PUBLIC_BASE: ${{ vars.DISCONNECTED_PUBLIC_BASE_URL }}
+          TAG: ${{ steps.bundle.outputs.tag }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          test -n "$BUCKET" && test -n "$PUBLIC_BASE" && test -n "$AWS_DEFAULT_REGION"
+          key="disconnected-build/$TAG/$RUN_ID-$ATTEMPT/$TAG.zip"
+          aws s3 cp bundle.zip "s3://$BUCKET/$key"
+          url="${PUBLIC_BASE%/}/$key"
+          curl --fail --silent --show-error --location "$url" -o public-bundle.zip
+          cmp bundle.zip public-bundle.zip
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+        id: storage
+      - name: Publish release link
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.bundle.outputs.tag }}
+          IDENTITY: ${{ steps.bundle.outputs.identity }}
+          URL: ${{ steps.storage.outputs.url }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          printf 'Inventory identity: %s\n\n[Download the disconnected bundle](%s)\n' "$IDENTITY" "$URL" > release-notes.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file release-notes.txt --latest=false
+          else
+            gh release create "$TAG" --target "$COMMIT" --title "$TAG" --notes-file release-notes.txt --latest=false
+          fi

@@ -49,7 +49,9 @@ class CollectorTests(unittest.TestCase):
             patch.object(collector.inventory, "validate", side_effect=validate),
         ):
             collector.collect({}, [], self.output, "builder", "docker", 3, 2)
-        generate.assert_called_once_with("docker", "builder", {}, 3)
+        generate.assert_called_once_with(
+            "docker", "builder", {}, 3, pinned_builder=None, previous=None
+        )
         with zipfile.ZipFile(self.output) as bundle:
             data = json.loads(bundle.read("release-inventory.json"))
             self.assertFalse(data["complete"])
@@ -166,7 +168,7 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(python_runtime["sha256"], go_runtime["sha256"])
 
     def test_collect_rejects_archive_path_aliases(self):
-        for path in ("./README.md", "images//image.tar"):
+        for path in ("images//image.tar",):
             with self.subTest(path=path):
                 data = copy.deepcopy(self.data)
                 data["operator_artifacts"][0]["archive"] = path

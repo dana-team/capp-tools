@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 import disconnected_build_inventory as inventory
 
 _README_NAME = "README.md"
-_INVENTORY_NAME = "release-inventory.json"
+_INVENTORY_NAME = inventory._INVENTORY_NAME
 _BUNDLE_METADATA_NAMES = (_README_NAME, _INVENTORY_NAME)
 
 _README = """# Disconnected build bundle
@@ -31,15 +31,8 @@ destinations.
 """
 
 
-def _jobs(data):
-    yield from (("image", item) for item in data["images"])
-    yield from (("operator", item) for item in data["operator_artifacts"])
-    for entries in data["runtimes"].values():
-        yield from (("runtime", item) for item in entries)
-
-
 def _artifacts(data):
-    return [item for _, item in _jobs(data)]
+    return [item for _, item in inventory.artifact_jobs(data)]
 
 
 def _download(root, engine, kind, artifact):
@@ -77,16 +70,34 @@ def _download(root, engine, kind, artifact):
         temporary.unlink(missing_ok=True)
 
 
-def collect(selection, evidence, output, builder, engine, runtime_version_limit, workers):
+def collect(
+    selection,
+    evidence,
+    output,
+    builder,
+    engine,
+    runtime_version_limit,
+    workers,
+    *,
+    pinned_builder=None,
+    previous=None,
+):
     output.unlink(missing_ok=True)
     if not isinstance(evidence, list):
         raise TypeError("evidence must be a JSON array")
-    data = inventory.generate(engine, builder, selection, runtime_version_limit)
+    data = inventory.generate(
+        engine,
+        builder,
+        selection,
+        runtime_version_limit,
+        pinned_builder=pinned_builder,
+        previous=previous,
+    )
     artifacts = _artifacts(data)
     tags = [item["source"].split("@", 1)[0] for item in data["images"]]
     if len(tags) != len(set(tags)):
         raise ValueError("duplicate image source tag")
-    jobs = list(_jobs(data))
+    jobs = list(inventory.artifact_jobs(data))
     by_path = {}
     unique_jobs = []
     for kind, item in jobs:
@@ -166,6 +177,12 @@ def main():
     )
     parser.add_argument("--output", type=Path, required=True, help="destination ZIP")
     parser.add_argument("--builder", default=inventory.DEFAULT_BUILDER)
+    parser.add_argument(
+        "--pinned-builder", help="already resolved immutable builder reference"
+    )
+    parser.add_argument(
+        "--previous-inventory", type=Path, help="verified previous release inventory"
+    )
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
     parser.add_argument("--runtime-version-limit")
     parser.add_argument("--workers", default="4")
@@ -190,6 +207,10 @@ def main():
             args.engine,
             args.runtime_version_limit,
             args.workers,
+            pinned_builder=args.pinned_builder,
+            previous=json.loads(args.previous_inventory.read_text())
+            if args.previous_inventory
+            else None,
         )
     except (
         TypeError,

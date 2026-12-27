@@ -4,7 +4,6 @@ import io
 import json
 import sys
 import tarfile
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -93,6 +92,93 @@ class InventoryTests(InventoryFixture):
         self.assertEqual(result["runtime_version_limit"], 1)
         self.assertFalse(result["complete"])
 
+    def test_generate_reuses_previous_image_digests(self):
+        builder = "example/builder-jammy-full:latest"
+        pinned_builder = self.pin
+        run = self.metadata["stack"]["runImage"]["image"]
+        selected = self.images[0]
+        selection = {
+            "images": [selected],
+            "builder_destination": "internal/builder",
+            "run_destination": "internal/run",
+            "operator_artifacts": self.operators,
+        }
+        previous = {
+            "images": [
+                selected,
+                {
+                    "role": "builder",
+                    "archive": "images/builder.tar",
+                    "source": builder,
+                    "pinned": pinned_builder,
+                },
+                {
+                    "role": "run",
+                    "archive": "images/run.tar",
+                    "source": run,
+                    "pinned": "example/run-jammy-full@sha256:" + "c" * 64,
+                },
+            ]
+        }
+        with (
+            patch.object(inventory, "_pin", side_effect=lambda engine, ref: ref) as pin,
+            patch.object(
+                inventory,
+                "_builder_metadata",
+                return_value=(self.metadata, self.order, self.buildpacks),
+            ),
+        ):
+            result = inventory.generate(
+                "docker",
+                builder,
+                selection,
+                pinned_builder=pinned_builder,
+                previous=previous,
+            )
+        self.assertEqual(
+            [call.args[1] for call in pin.call_args_list],
+            [
+                pinned_builder,
+                selected["pinned"],
+                previous["images"][2]["pinned"],
+            ],
+        )
+        self.assertEqual(
+            result["images"][-1]["pinned"], previous["images"][2]["pinned"]
+        )
+        self.assertEqual(result["images"][1]["source"], builder)
+
+    def test_generate_rejects_incompatible_previous_images(self):
+        builder = "example/builder-jammy-full:latest"
+        selection = {
+            "images": [self.images[0]],
+            "builder_destination": "internal/builder",
+            "run_destination": "internal/run",
+            "operator_artifacts": self.operators,
+        }
+        previous = {"images": [
+            copy.deepcopy(self.images[0]),
+            {"role": "builder", "archive": "images/builder.tar", "source": builder, "pinned": self.pin},
+            {"role": "run", "archive": "images/run.tar", "source": self.metadata["stack"]["runImage"]["image"], "pinned": "run@sha256:" + "c" * 64},
+        ]}
+        cases = []
+        duplicate = copy.deepcopy(previous)
+        duplicate["images"].append(copy.deepcopy(duplicate["images"][0]))
+        cases.append((duplicate, "duplicate image"))
+        wrong_builder = copy.deepcopy(previous)
+        wrong_builder["images"][1]["pinned"] = "different"
+        cases.append((wrong_builder, "different builder digest"))
+        changed_source = copy.deepcopy(previous)
+        changed_source["images"][0]["source"] = "different"
+        cases.append((changed_source, "image source changed"))
+        with (patch.object(inventory, "_pin", side_effect=lambda engine, ref: ref),
+              patch.object(inventory, "_builder_metadata", return_value=(self.metadata, self.order, self.buildpacks))):
+            for old, message in cases:
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    inventory.generate("docker", builder, selection, pinned_builder=self.pin, previous=old)
+            with self.assertRaisesRegex(ValueError, "repository differs"):
+                inventory.generate("docker", "other/builder:latest", selection, pinned_builder=self.pin)
+
     def test_runtime_inventory_rejects_invalid_download_metadata(self):
         dependency = self.buildpacks[("paketo-buildpacks/python-runtime", "1")][
             "metadata"
@@ -177,9 +263,9 @@ class InventoryTests(InventoryFixture):
         )
 
     def test_inventory_includes_dependencies_without_platform_fields(self):
-        deps = self.buildpacks[("paketo-buildpacks/java-runtime", "1")][
-            "metadata"
-        ]["dependencies"]
+        deps = self.buildpacks[("paketo-buildpacks/java-runtime", "1")]["metadata"][
+            "dependencies"
+        ]
         dependency = dict(deps[0], id="maven")
         del dependency["os"]
         del dependency["arch"]
@@ -195,9 +281,9 @@ class InventoryTests(InventoryFixture):
             self.validate(copy.deepcopy(self.data))
 
     def test_inventory_filters_architecture_in_package_url(self):
-        deps = self.buildpacks[("paketo-buildpacks/java-runtime", "1")][
-            "metadata"
-        ]["dependencies"]
+        deps = self.buildpacks[("paketo-buildpacks/java-runtime", "1")]["metadata"][
+            "dependencies"
+        ]
         for arch in ("amd64", "arm64"):
             dependency = dict(
                 deps[0], id="jattach", purl=f"pkg:generic/jattach@1?arch={arch}"
@@ -440,8 +526,6 @@ class InventoryTests(InventoryFixture):
         ):
             self.assertTrue(inventory.validate(data, self.root, "docker")["complete"])
         metadata.assert_called_once_with("docker", self.pin)
-
-
 
 
 if __name__ == "__main__":

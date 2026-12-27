@@ -12,6 +12,9 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
 DEFAULT_BUILDER = "paketobuildpacks/builder-jammy-full:latest"
+_INVENTORY_NAME = "release-inventory.json"
+_BUILDER_ARCHIVE = "images/builder.tar"
+_RUN_ARCHIVE = "images/run.tar"
 _PLATFORM_OS = "linux"
 _PLATFORM_ARCH = "amd64"
 _PLATFORM = f"{_PLATFORM_OS}/{_PLATFORM_ARCH}"
@@ -315,6 +318,14 @@ def _payload(root, path):
     return resolved
 
 
+def artifact_jobs(inventory):
+    """Yield each inventory artifact with its kind."""
+    yield from (("image", item) for item in inventory["images"])
+    yield from (("operator", item) for item in inventory["operator_artifacts"])
+    for entries in inventory["runtimes"].values():
+        yield from (("runtime", item) for item in entries)
+
+
 def inventory_identity(inventory):
     content = {
         k: inventory[k]
@@ -330,12 +341,44 @@ def inventory_identity(inventory):
 _inventory_identity = inventory_identity
 
 
-def generate(engine, builder_ref, selection, version_limit=None):
+def generate(
+    engine,
+    builder_ref,
+    selection,
+    version_limit=None,
+    *,
+    pinned_builder=None,
+    previous=None,
+):
     if version_limit is not None and (
         type(version_limit) is not int or version_limit < 1
     ):
         raise ValueError("runtime version limit must be a positive integer")
-    pinned = _pin(engine, builder_ref)
+    if pinned_builder is not None and _repository(pinned_builder) != _repository(
+        builder_ref
+    ):
+        raise ValueError("resolved builder repository differs from requested builder")
+    pinned = _pin(engine, pinned_builder or builder_ref)
+    previous_images = {}
+    if previous is not None:
+        for image in previous["images"]:
+            key = (image["role"], image["archive"])
+            if key in previous_images:
+                raise ValueError("duplicate image in previous inventory")
+            previous_images[key] = image
+        old_builder = previous_images[("builder", _BUILDER_ARCHIVE)]
+        if old_builder["pinned"] != pinned:
+            raise ValueError("previous inventory has a different builder digest")
+        builder_ref = old_builder["source"]
+
+    def pin_image(role, archive, source):
+        if previous is None:
+            return _pin(engine, source)
+        old = previous_images[(role, archive)]
+        if old["source"] != source:
+            raise ValueError(f"image source changed for {role}: {source}")
+        return _pin(engine, old["pinned"])
+
     metadata, order, buildpacks = _builder_metadata(engine, pinned)
     run_ref = metadata["stack"]["runImage"]["image"]
     if "run-jammy-full" not in run_ref:
@@ -343,7 +386,7 @@ def generate(engine, builder_ref, selection, version_limit=None):
     images = []
     for image in selection["images"]:
         image = dict(image)
-        image["pinned"] = _pin(engine, image["source"])
+        image["pinned"] = pin_image(image["role"], image["archive"], image["source"])
         images.append(image)
     images.extend(
         [
@@ -351,14 +394,14 @@ def generate(engine, builder_ref, selection, version_limit=None):
                 "role": "builder",
                 "source": builder_ref,
                 "pinned": pinned,
-                "archive": "images/builder.tar",
+                "archive": _BUILDER_ARCHIVE,
                 "destination": selection["builder_destination"],
             },
             {
                 "role": "run",
                 "source": run_ref,
-                "pinned": _pin(engine, run_ref),
-                "archive": "images/run.tar",
+                "pinned": pin_image("run", _RUN_ARCHIVE, run_ref),
+                "archive": _RUN_ARCHIVE,
                 "destination": selection["run_destination"],
             },
         ]
