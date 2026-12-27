@@ -15,8 +15,8 @@ jobs:
         env:
           BUILDER: ${{ vars.DISCONNECTED_BUILDER }}
         run: |
-          python3 collect_disconnected_bundle.py --selection disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --output bundle.zip
-          python3 publish_disconnected_bundle.py bundle.zip
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --output bundle.zip
+          python3 disconnected-build/publish_disconnected_bundle.py bundle.zip
       - name: Upload bundle
         uses: actions/upload-artifact@v4
         with:

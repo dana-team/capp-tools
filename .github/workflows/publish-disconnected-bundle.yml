@@ -24,8 +24,8 @@ jobs:
         env:
           BUILDER: ${{ inputs.builder }}
         run: |
-          python3 collect_disconnected_bundle.py --selection disconnected-selection.json --skip-evidence --builder "$BUILDER" --output bundle.zip
-          python3 publish_disconnected_bundle.py bundle.zip >> "$GITHUB_OUTPUT"
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --output bundle.zip
+          python3 disconnected-build/publish_disconnected_bundle.py bundle.zip >> "$GITHUB_OUTPUT"
         id: bundle
       - name: Upload and verify public download
         env:
