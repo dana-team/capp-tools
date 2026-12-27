@@ -27,19 +27,10 @@ jobs:
         id: collect
         env:
           BUILDER: ${{ vars.DISCONNECTED_BUILDER }}
-          EVENT_NAME: ${{ github.event_name }}
-          VERSION_LIMIT: ${{ inputs.runtime_version_limit }}
+          VERSION_LIMIT: ${{ inputs.runtime_version_limit || '2' }}
         run: |
-          options=()
-          if [ "$EVENT_NAME" = workflow_dispatch ]; then
-            options=(--runtime-version-limit "$VERSION_LIMIT")
-          fi
-          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --runtime-cache .runtime-cache "${options[@]}" --output bundle.zip
-          if [ "$EVENT_NAME" = workflow_dispatch ]; then
-            python3 disconnected-build/publish_disconnected_bundle.py --allow-partial bundle.zip
-          else
-            python3 disconnected-build/publish_disconnected_bundle.py bundle.zip
-          fi
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "${BUILDER:-paketobuildpacks/builder-jammy-full:latest}" --runtime-cache .runtime-cache --runtime-version-limit "$VERSION_LIMIT" --output bundle.zip
+          python3 disconnected-build/publish_disconnected_bundle.py --allow-partial bundle.zip
       - name: Save runtime cache
         if: ${{ always() && steps.collect.outcome != 'skipped' }}
         uses: actions/cache/save@v4
@@ -49,7 +40,7 @@ jobs:
       - name: Upload bundle
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event_name == 'workflow_dispatch' && 'disconnected-build-partial' || 'disconnected-build-bundle' }}
+          name: disconnected-build-partial
           path: bundle.zip
           if-no-files-found: error
           retention-days: 7
