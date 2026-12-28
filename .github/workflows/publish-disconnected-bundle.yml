@@ -7,6 +7,9 @@ on:
         description: Jammy Full builder image reference
         default: paketobuildpacks/builder-jammy-full:latest
         required: true
+      runtime_version_limit:
+        description: Latest versions per runtime dependency (blank for all)
+        required: false
 
 permissions:
   contents: write
@@ -26,11 +29,16 @@ jobs:
           path: .runtime-cache
           key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: disconnected-runtimes-v1-${{ runner.os }}-
-      - name: Collect and verify complete bundle
+      - name: Collect and verify bundle
         env:
           BUILDER: ${{ inputs.builder }}
+          VERSION_LIMIT: ${{ inputs.runtime_version_limit }}
         run: |
-          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --runtime-cache .runtime-cache --release-metadata --output bundle.zip >> "$GITHUB_OUTPUT"
+          args=()
+          if [ -n "$VERSION_LIMIT" ]; then
+            args+=(--runtime-version-limit "$VERSION_LIMIT" --allow-partial-release)
+          fi
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --runtime-cache .runtime-cache --release-metadata "${args[@]}" --output bundle.zip >> "$GITHUB_OUTPUT"
         id: bundle
       - name: Save runtime cache
         if: ${{ always() && steps.bundle.outcome != 'skipped' }}
@@ -46,19 +54,30 @@ jobs:
           COMMIT: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           ATTEMPT: ${{ github.run_attempt }}
+          VERSION_LIMIT: ${{ inputs.runtime_version_limit }}
         run: |
           tag="$TAG-$RUN_ID-$ATTEMPT"
           split -b 1G -d -a 3 bundle.zip bundle.zip.part-
           sha256sum bundle.zip > bundle.zip.sha256
           printf 'Inventory identity: %s\n\n' "$IDENTITY" > release-notes.txt
+          if [ -n "$VERSION_LIMIT" ]; then
+            printf 'Partial bundle: latest %s versions per runtime dependency; other versions are not included.\n\n' "$VERSION_LIMIT" >> release-notes.txt
+          else
+            printf 'Full runtime inventory.\n\n' >> release-notes.txt
+          fi
+          parts=(bundle.zip.part-*)
+          printf 'Download all parts on Linux with `wget`:\n\n```sh\nbase="%s/%s/releases/download/%s"\ndownload_bundle() {\n  for i in $(seq -f '\''%%03g'\'' 0 %s); do\n    wget -c "$base/bundle.zip.part-$i" || return 1\n  done\n  wget -c "$base/bundle.zip.sha256"\n}\ndownload_bundle\n```\n\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" "$((${#parts[@]} - 1))" >> release-notes.txt
           cat >> release-notes.txt <<'EOF'
-          Download all `bundle.zip.part-*` assets and `bundle.zip.sha256` into the same directory, then run:
+          Once all parts and the checksum are in the same directory, reassemble and verify the bundle:
 
           ```sh
-          cat bundle.zip.part-* > bundle.zip
-          sha256sum -c bundle.zip.sha256  # macOS: shasum -a 256 -c bundle.zip.sha256
-          unzip bundle.zip
+          cat bundle.zip.part-* > bundle.zip &&
+            sha256sum -c bundle.zip.sha256 &&
+            unzip bundle.zip
           ```
+
+          On macOS, replace `sha256sum` with `shasum -a 256`.
           EOF
           gh release create "$tag" --target "$COMMIT" --title "$tag" --notes-file release-notes.txt --draft --latest=false
           gh release upload "$tag" bundle.zip.part-* bundle.zip.sha256

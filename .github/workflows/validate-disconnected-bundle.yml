@@ -2,6 +2,10 @@ name: Validate disconnected build bundle
 
 on:
   pull_request:
+    paths:
+      - 'disconnected-build/**'
+      - '.github/workflows/validate-disconnected-bundle.yml'
+      - '.github/workflows/publish-disconnected-bundle.yml'
   workflow_dispatch:
     inputs:
       runtime_version_limit:

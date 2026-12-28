@@ -168,6 +168,45 @@ class CollectorTests(unittest.TestCase):
             collector.main()
         collect.assert_not_called()
 
+    def test_release_metadata_allows_explicit_limited_inventory(self):
+        data = {
+            "platform": "linux/amd64",
+            "images": [{"role": "builder", "pinned": "example/builder@sha256:" + "a" * 64}],
+            "operator_artifacts": [], "runtimes": {},
+            "runtime_version_limit": 2, "complete": False,
+        }
+        selection = Path(self.temp.name) / "selection.json"
+        selection.write_text("{}")
+        output = io.StringIO()
+        with (
+            patch("sys.argv", [
+                "collector", "--selection", str(selection), "--skip-evidence",
+                "--output", str(self.output), "--release-metadata",
+                "--runtime-version-limit", "2", "--allow-partial-release",
+            ]),
+            patch.object(collector, "collect", return_value=data),
+            contextlib.redirect_stdout(output),
+        ):
+            collector.main()
+        identity = collector.inventory.inventory_identity(data)
+        self.assertIn(f"identity={identity}\n", output.getvalue())
+
+    def test_release_metadata_rejects_inconsistent_limited_inventory(self):
+        data = {"complete": False, "runtime_version_limit": 3}
+        selection = Path(self.temp.name) / "selection.json"
+        selection.write_text("{}")
+        with (
+            patch("sys.argv", [
+                "collector", "--selection", str(selection), "--skip-evidence",
+                "--output", str(self.output), "--release-metadata",
+                "--runtime-version-limit", "2", "--allow-partial-release",
+            ]),
+            patch.object(collector, "collect", return_value=data),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            collector.main()
+
     def test_collect_rejects_conflicting_archive_paths(self):
         data = copy.deepcopy(self.data)
         data["operator_artifacts"][0]["archive"] = data["images"][0]["archive"]
