@@ -38,36 +38,28 @@ jobs:
         with:
           path: .runtime-cache
           key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Upload and verify public download
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.DISCONNECTED_STORAGE_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DISCONNECTED_STORAGE_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: ${{ vars.DISCONNECTED_STORAGE_REGION }}
-          BUCKET: ${{ vars.DISCONNECTED_STORAGE_BUCKET }}
-          PUBLIC_BASE: ${{ vars.DISCONNECTED_PUBLIC_BASE_URL }}
-          TAG: ${{ steps.bundle.outputs.tag }}
-          RUN_ID: ${{ github.run_id }}
-          ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          test -n "$BUCKET" && test -n "$PUBLIC_BASE" && test -n "$AWS_DEFAULT_REGION"
-          key="disconnected-build/$TAG/$RUN_ID-$ATTEMPT/$TAG.zip"
-          aws s3 cp bundle.zip "s3://$BUCKET/$key"
-          url="${PUBLIC_BASE%/}/$key"
-          curl --fail --silent --show-error --location "$url" -o public-bundle.zip
-          cmp bundle.zip public-bundle.zip
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-        id: storage
-      - name: Publish release link
+      - name: Publish split bundle as release assets
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.bundle.outputs.tag }}
           IDENTITY: ${{ steps.bundle.outputs.identity }}
-          URL: ${{ steps.storage.outputs.url }}
           COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
-          printf 'Inventory identity: %s\n\n[Download the disconnected bundle](%s)\n' "$IDENTITY" "$URL" > release-notes.txt
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TAG" --notes-file release-notes.txt --latest=false
-          else
-            gh release create "$TAG" --target "$COMMIT" --title "$TAG" --notes-file release-notes.txt --latest=false
-          fi
+          tag="$TAG-$RUN_ID-$ATTEMPT"
+          split -b 1G -d -a 3 bundle.zip bundle.zip.part-
+          sha256sum bundle.zip > bundle.zip.sha256
+          printf 'Inventory identity: %s\n\n' "$IDENTITY" > release-notes.txt
+          cat >> release-notes.txt <<'EOF'
+          Download all `bundle.zip.part-*` assets and `bundle.zip.sha256` into the same directory, then run:
+
+          ```sh
+          cat bundle.zip.part-* > bundle.zip
+          sha256sum -c bundle.zip.sha256  # macOS: shasum -a 256 -c bundle.zip.sha256
+          unzip bundle.zip
+          ```
+          EOF
+          gh release create "$tag" --target "$COMMIT" --title "$tag" --notes-file release-notes.txt --draft --latest=false
+          gh release upload "$tag" bundle.zip.part-* bundle.zip.sha256
+          gh release edit "$tag" --draft=false --latest=false
