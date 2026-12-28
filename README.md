@@ -1,5 +1,20 @@
 # Release artifacts
 
+## Download the disconnected build bundle
+
+Run the following in an empty directory on Linux to download all 25 parts and the checksum for [this release](https://github.com/dana-team/capp-tools/releases/tag/disconnected-build-paketobuildpacks-builder-jammy-full-d50aa1137955-sha256-b480cfb7f7f1-d21294b64ff4bce0a3e4ddbaf75df86ca33468eeb40f98afe6a91b64ea831e88-52285691136-1):
+
+```sh
+base='https://github.com/dana-team/capp-tools/releases/download/disconnected-build-paketobuildpacks-builder-jammy-full-d50aa1137955-sha256-b480cfb7f7f1-d21294b64ff4bce0a3e4ddbaf75df86ca33468eeb40f98afe6a91b64ea831e88-52285691136-1'
+
+for i in $(seq -f '%03g' 0 24); do
+  wget -c "$base/bundle.zip.part-$i" || break
+done
+wget -c "$base/bundle.zip.sha256"
+```
+
+The downloads require about 24.3 GiB of free space. Reassembling them requires roughly another 24.3 GiB; use the commands below to verify the ZIP before extracting it. This command targets the linked release; other releases may have different part counts.
+
 The independently published [disconnected build releases](https://github.com/dana-team/capp-tools/releases?q=disconnected-build-) contain public bundle parts for each builder. Choose the release compatible with your environment; its tag identifies the builder repository and digest prefix. Download every `bundle.zip.part-*` asset and `bundle.zip.sha256` into the same directory, then reassemble and verify the ZIP:
 
 ```sh
