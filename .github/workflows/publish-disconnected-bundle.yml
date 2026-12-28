@@ -1,0 +1,73 @@
+name: Publish disconnected build bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      builder:
+        description: Jammy Full builder image reference
+        default: paketobuildpacks/builder-jammy-full:latest
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-disconnected-bundle
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore runtime cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .runtime-cache
+          key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: disconnected-runtimes-v1-${{ runner.os }}-
+      - name: Collect and verify complete bundle
+        env:
+          BUILDER: ${{ inputs.builder }}
+        run: |
+          python3 disconnected-build/collect_disconnected_bundle.py --selection disconnected-build/disconnected-selection.json --skip-evidence --builder "$BUILDER" --runtime-cache .runtime-cache --release-metadata --output bundle.zip >> "$GITHUB_OUTPUT"
+        id: bundle
+      - name: Save runtime cache
+        if: ${{ always() && steps.bundle.outcome != 'skipped' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runtime-cache
+          key: disconnected-runtimes-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload and verify public download
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DISCONNECTED_STORAGE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DISCONNECTED_STORAGE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.DISCONNECTED_STORAGE_REGION }}
+          BUCKET: ${{ vars.DISCONNECTED_STORAGE_BUCKET }}
+          PUBLIC_BASE: ${{ vars.DISCONNECTED_PUBLIC_BASE_URL }}
+          TAG: ${{ steps.bundle.outputs.tag }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          test -n "$BUCKET" && test -n "$PUBLIC_BASE" && test -n "$AWS_DEFAULT_REGION"
+          key="disconnected-build/$TAG/$RUN_ID-$ATTEMPT/$TAG.zip"
+          aws s3 cp bundle.zip "s3://$BUCKET/$key"
+          url="${PUBLIC_BASE%/}/$key"
+          curl --fail --silent --show-error --location "$url" -o public-bundle.zip
+          cmp bundle.zip public-bundle.zip
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+        id: storage
+      - name: Publish release link
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.bundle.outputs.tag }}
+          IDENTITY: ${{ steps.bundle.outputs.identity }}
+          URL: ${{ steps.storage.outputs.url }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          printf 'Inventory identity: %s\n\n[Download the disconnected bundle](%s)\n' "$IDENTITY" "$URL" > release-notes.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file release-notes.txt --latest=false
+          else
+            gh release create "$TAG" --target "$COMMIT" --title "$TAG" --notes-file release-notes.txt --latest=false
+          fi

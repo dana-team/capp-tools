@@ -1,0 +1,12 @@
+{
+  "builder_destination": "paketobuildpacks/builder-jammy-full",
+  "run_destination": "paketobuildpacks/run-jammy-full",
+  "images": [
+    {
+      "role": "strategy",
+      "source": "quay.io/containers/buildah:v1.40.1",
+      "archive": "images/buildah.tar",
+      "destination": "quay.io/containers/buildah:v1.40.1"
+    }
+  ]
+}
