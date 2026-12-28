@@ -1,6 +1,13 @@
 # Release artifacts
 
-The independently published [disconnected build releases](https://github.com/dana-team/capp-tools/releases?q=disconnected-build-) contain a public download link for each builder. Choose the release compatible with your environment; its tag identifies the builder repository and digest prefix. The inventory inside the ZIP records the full digest and the pinned compatible set.
+The independently published [disconnected build releases](https://github.com/dana-team/capp-tools/releases?q=disconnected-build-) contain public bundle parts for each builder. Choose the release compatible with your environment; its tag identifies the builder repository and digest prefix. Download every `bundle.zip.part-*` asset and `bundle.zip.sha256` into the same directory, then reassemble and verify the ZIP:
+
+```sh
+cat bundle.zip.part-* > bundle.zip
+sha256sum -c bundle.zip.sha256  # macOS: shasum -a 256 -c bundle.zip.sha256
+```
+
+The inventory inside the ZIP records the full digest and the pinned compatible set. Each publication uses a separate release so its parts cannot be mixed with a later upload.
 
 After downloading, run `python3 disconnected-build/publish_disconnected_bundle.py path/to/bundle.zip` from this repository to check the package checksums and confirm it is marked complete. The inventory is authoritative for artifact identities and destinations. A runtime entry's `archive` names its ZIP payload (for example, `runtime/example.tar.gz`); its `destination` gives the full runtime mirror object path. Upload using that full path, including the original host and path expected by the buildpack.
 
@@ -8,4 +15,4 @@ To publish, run the **Publish disconnected build bundle** workflow manually. It 
 
 The **Validate disconnected build bundle** workflow runs on pull requests, collects the latest two versions per runtime dependency, and uploads the verified inventory as a seven-day Actions artifact. Once the workflow exists on the default branch, run it manually to select a different positive runtime version limit and upload the partial ZIP. The builder, run, and strategy images are still included. Partial bundles cannot be published as releases. Optionally set `DISCONNECTED_BUILDER`; otherwise the workflow uses the default builder. Neither run tests offline compatibility.
 
-Configure repository variables `DISCONNECTED_STORAGE_BUCKET`, `DISCONNECTED_STORAGE_REGION`, and `DISCONNECTED_PUBLIC_BASE_URL`, and secrets `DISCONNECTED_STORAGE_ACCESS_KEY_ID` and `DISCONNECTED_STORAGE_SECRET_ACCESS_KEY`. The credentials need permission to upload to the bucket's `disconnected-build/` prefix. Configure the public base URL and bucket or CDN policy to allow unauthenticated downloads of that prefix. The workflow stores each successful attempt at a separate versioned object key, verifies the public download, and then updates the GitHub Release link. Retain these objects as durable release storage. The workflows cache up to 3 GiB of runtime downloads and verify each cached file against its upstream checksum; GitHub cache scope controls which runs can restore them. Collection failures leave the existing release unchanged and fail the workflow run.
+The workflows cache up to 3 GiB of runtime downloads and verify each cached file against its upstream checksum; GitHub cache scope controls which runs can restore them. Collection or upload failures leave any existing releases unchanged and fail the workflow run. An interrupted publication can leave a draft release, which can be deleted.
