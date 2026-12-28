@@ -291,6 +291,10 @@ def main():
         help="print release tag and inventory identity",
     )
     parser.add_argument(
+        "--allow-partial-release", action="store_true",
+        help="allow release metadata for a version-limited inventory",
+    )
+    parser.add_argument(
         "--runtime-cache", type=Path, help="directory for verified runtime downloads"
     )
     args = parser.parse_args()
@@ -306,7 +310,8 @@ def main():
             args.runtime_version_limit is not None and args.runtime_version_limit < 1
         ):
             parser.error("workers and runtime version limit must be positive integers")
-        if args.release_metadata and args.runtime_version_limit is not None:
+        if (args.release_metadata and args.runtime_version_limit is not None
+                and not args.allow_partial_release):
             parser.error("release metadata requires a full inventory")
         data = collect(
             json.loads(args.selection.read_text()),
@@ -324,7 +329,12 @@ def main():
             else None,
         )
         if args.release_metadata:
-            if data.get("complete") is not True:
+            full = (args.runtime_version_limit is None and data.get("complete") is True
+                    and data.get("runtime_version_limit") is None)
+            partial = (args.allow_partial_release and data.get("complete") is False
+                       and args.runtime_version_limit is not None
+                       and data.get("runtime_version_limit") == args.runtime_version_limit)
+            if not (full or partial):
                 raise ValueError("release metadata requires a complete inventory")
             builder = next(
                 image for image in data["images"] if image["role"] == "builder"
