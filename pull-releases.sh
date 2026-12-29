@@ -12,6 +12,10 @@
 #
 # Usage:
 #   ./pull-releases.sh [-o|--output-dir DIR] [-e|--engine docker|podman]
+#                      [-p|--projects NAME[,NAME...]]
+#
+# By default every project is pulled. Use --projects to pull only some, e.g.:
+#   ./pull-releases.sh --projects capp-backend,capp-mcp
 #
 # Requires: curl, docker or podman, helm, jq, zip
 #
@@ -26,9 +30,24 @@ set -euo pipefail
 OUTPUT_DIR="./capp-releases"
 ENGINE="${CONTAINER_ENGINE:-}"
 
+# capp-mcp and cappctl are versioned and released as part of capp-backend.
+ALL_PROJECTS=(
+  capp-backend
+  capp-mcp
+  cappctl
+  capp-frontend
+  container-app-operator
+  image-builder-operator
+  capp-monitoring
+  studio
+)
+# Projects chosen with --projects; empty means all of them.
+SELECTED_PROJECTS=()
+
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [-o|--output-dir DIR] [-e|--engine docker|podman]
+       [-p|--projects NAME[,NAME...]]
 
 Pulls the latest container images, Helm charts, release notes, source code
 tarballs, cappctl CLI binaries, and studio SDK npm package for all capp projects
@@ -41,6 +60,11 @@ Options:
   -e, --engine ENGINE    Container engine to use: docker or podman
                          (default: \$CONTAINER_ENGINE, else docker if
                          installed, else podman)
+  -p, --projects NAMES   Comma-separated projects to pull; may be repeated
+                         (default: all). capp-mcp and cappctl ship with the
+                         capp-backend release, so selecting either also saves
+                         the capp-backend release notes and source code.
+                         Available: ${ALL_PROJECTS[*]}
   -h, --help              Show this help message
 EOF
 }
@@ -55,6 +79,15 @@ while [[ $# -gt 0 ]]; do
       ENGINE="$2"
       shift 2
       ;;
+    -p|--projects)
+      if [[ "${2:-}" != *[^\ ,]* ]]; then
+        echo "Error: $1 requires a comma-separated list of projects" >&2
+        exit 1
+      fi
+      IFS=', ' read -r -a names <<< "$2"
+      SELECTED_PROJECTS+=("${names[@]}")
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -66,6 +99,28 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+FILTERED=false
+if [[ ${#SELECTED_PROJECTS[@]} -gt 0 ]]; then
+  FILTERED=true
+  for name in "${SELECTED_PROJECTS[@]}"; do
+    if [[ -z "$name" || " ${ALL_PROJECTS[*]} " != *" $name "* ]]; then
+      echo "Error: unknown project '$name' (available: ${ALL_PROJECTS[*]})" >&2
+      exit 1
+    fi
+  done
+else
+  SELECTED_PROJECTS=("${ALL_PROJECTS[@]}")
+fi
+
+# selected <project>... — succeeds if any of the given projects should be pulled
+selected() {
+  local name
+  for name in "$@"; do
+    [[ " ${SELECTED_PROJECTS[*]} " == *" $name "* ]] && return 0
+  done
+  return 1
+}
 
 if [[ -z "$ENGINE" ]]; then
   if command -v docker >/dev/null 2>&1; then
@@ -106,6 +161,12 @@ NOTES_DIR="$OUTPUT_DIR/release-notes"
 SOURCE_DIR="$OUTPUT_DIR/source"
 VERSIONS_FILE="$OUTPUT_DIR/versions.txt"
 
+# The zip holds the whole output dir, so leftovers from an earlier run would end
+# up in it next to the selected projects.
+if [[ "$FILTERED" == true && -d "$OUTPUT_DIR" && -n "$(find "$OUTPUT_DIR" -type f ! -name versions.txt -print -quit)" ]]; then
+  echo "WARNING: ${OUTPUT_DIR} already contains files from an earlier run; they will be included in the zip. Use an empty --output-dir to avoid this." >&2
+fi
+
 mkdir -p "$IMAGES_DIR" "$HELM_DIR" "$CAPPCTL_DIR" "$NPM_DIR" "$NOTES_DIR" "$SOURCE_DIR"
 : > "$VERSIONS_FILE"
 
@@ -114,6 +175,7 @@ log() {
 }
 
 log "Using container engine: ${ENGINE}"
+log "Projects: ${SELECTED_PROJECTS[*]}"
 
 # github_api <path> — GET https://api.github.com/<path>, using GITHUB_TOKEN if set
 github_api() {
@@ -197,94 +259,112 @@ record_version() {
 }
 
 # ── capp-backend + capp-mcp + cappctl ────────────────────────────────────────
-log "Resolving capp-backend latest release..."
-BACKEND_TAG=$(latest_tag "capp-backend")
-record_version "capp-backend" "$BACKEND_TAG"
-log "Latest capp-backend release: ${BACKEND_TAG}"
-pull_release_notes "capp-backend" "$BACKEND_TAG"
-pull_source "capp-backend" "$BACKEND_TAG"
-
-pull_image "${GHCR_REGISTRY}/capp-backend:${BACKEND_TAG}" "capp-backend" "$BACKEND_TAG"
-pull_chart "capp-backend" "$BACKEND_TAG"
-
-pull_image "${GHCR_REGISTRY}/capp-mcp:${BACKEND_TAG}" "capp-mcp" "$BACKEND_TAG"
-pull_chart "capp-mcp" "$BACKEND_TAG"
-
-pull_image "${GHCR_REGISTRY}/cappctl:${BACKEND_TAG}" "cappctl" "$BACKEND_TAG"
-
-log "Downloading cappctl CLI binaries (${BACKEND_TAG})..."
-CAPPCTL_BASE_URL="https://github.com/${GITHUB_ORG}/capp-backend/releases/download/${BACKEND_TAG}"
 MISSING_ASSETS=()
-for asset in cappctl-linux-amd64 cappctl-windows-amd64.exe; do
-  if curl -fsSL -o "${CAPPCTL_DIR}/${asset}" "${CAPPCTL_BASE_URL}/${asset}"; then
-    [[ "$asset" == *.exe ]] || chmod +x "${CAPPCTL_DIR}/${asset}"
-  else
-    rm -f "${CAPPCTL_DIR}/${asset}"
-    echo "WARNING: ${asset} is not attached to capp-backend ${BACKEND_TAG} (${CAPPCTL_BASE_URL}/${asset}); skipping" >&2
-    MISSING_ASSETS+=("$asset")
+if selected capp-backend capp-mcp cappctl; then
+  log "Resolving capp-backend latest release..."
+  BACKEND_TAG=$(latest_tag "capp-backend")
+  record_version "capp-backend" "$BACKEND_TAG"
+  log "Latest capp-backend release: ${BACKEND_TAG}"
+  pull_release_notes "capp-backend" "$BACKEND_TAG"
+  pull_source "capp-backend" "$BACKEND_TAG"
+
+  if selected capp-backend; then
+    pull_image "${GHCR_REGISTRY}/capp-backend:${BACKEND_TAG}" "capp-backend" "$BACKEND_TAG"
+    pull_chart "capp-backend" "$BACKEND_TAG"
   fi
-done
+
+  if selected capp-mcp; then
+    pull_image "${GHCR_REGISTRY}/capp-mcp:${BACKEND_TAG}" "capp-mcp" "$BACKEND_TAG"
+    pull_chart "capp-mcp" "$BACKEND_TAG"
+  fi
+
+  if selected cappctl; then
+    pull_image "${GHCR_REGISTRY}/cappctl:${BACKEND_TAG}" "cappctl" "$BACKEND_TAG"
+
+    log "Downloading cappctl CLI binaries (${BACKEND_TAG})..."
+    CAPPCTL_BASE_URL="https://github.com/${GITHUB_ORG}/capp-backend/releases/download/${BACKEND_TAG}"
+    for asset in cappctl-linux-amd64 cappctl-windows-amd64.exe; do
+      if curl -fsSL -o "${CAPPCTL_DIR}/${asset}" "${CAPPCTL_BASE_URL}/${asset}"; then
+        [[ "$asset" == *.exe ]] || chmod +x "${CAPPCTL_DIR}/${asset}"
+      else
+        rm -f "${CAPPCTL_DIR}/${asset}"
+        echo "WARNING: ${asset} is not attached to capp-backend ${BACKEND_TAG} (${CAPPCTL_BASE_URL}/${asset}); skipping" >&2
+        MISSING_ASSETS+=("$asset")
+      fi
+    done
+  fi
+fi
 
 # ── capp-frontend ─────────────────────────────────────────────────────────────
-log "Resolving capp-frontend latest release..."
-FRONTEND_TAG=$(latest_tag "capp-frontend")
-record_version "capp-frontend" "$FRONTEND_TAG"
-log "Latest capp-frontend release: ${FRONTEND_TAG}"
-pull_release_notes "capp-frontend" "$FRONTEND_TAG"
-pull_source "capp-frontend" "$FRONTEND_TAG"
+if selected capp-frontend; then
+  log "Resolving capp-frontend latest release..."
+  FRONTEND_TAG=$(latest_tag "capp-frontend")
+  record_version "capp-frontend" "$FRONTEND_TAG"
+  log "Latest capp-frontend release: ${FRONTEND_TAG}"
+  pull_release_notes "capp-frontend" "$FRONTEND_TAG"
+  pull_source "capp-frontend" "$FRONTEND_TAG"
 
-pull_image "${GHCR_REGISTRY}/capp-frontend:${FRONTEND_TAG}" "capp-frontend" "$FRONTEND_TAG"
-pull_chart "capp-frontend" "$FRONTEND_TAG"
+  pull_image "${GHCR_REGISTRY}/capp-frontend:${FRONTEND_TAG}" "capp-frontend" "$FRONTEND_TAG"
+  pull_chart "capp-frontend" "$FRONTEND_TAG"
+fi
 
 # ── container-app-operator ───────────────────────────────────────────────────
-log "Resolving container-app-operator latest release..."
-OPERATOR_TAG=$(latest_tag "container-app-operator")
-record_version "container-app-operator" "$OPERATOR_TAG"
-log "Latest container-app-operator release: ${OPERATOR_TAG}"
-pull_release_notes "container-app-operator" "$OPERATOR_TAG"
-pull_source "container-app-operator" "$OPERATOR_TAG"
+if selected container-app-operator; then
+  log "Resolving container-app-operator latest release..."
+  OPERATOR_TAG=$(latest_tag "container-app-operator")
+  record_version "container-app-operator" "$OPERATOR_TAG"
+  log "Latest container-app-operator release: ${OPERATOR_TAG}"
+  pull_release_notes "container-app-operator" "$OPERATOR_TAG"
+  pull_source "container-app-operator" "$OPERATOR_TAG"
 
-pull_image "${GHCR_REGISTRY}/container-app-operator:${OPERATOR_TAG}" "container-app-operator" "$OPERATOR_TAG"
-pull_chart "container-app-operator" "$OPERATOR_TAG"
+  pull_image "${GHCR_REGISTRY}/container-app-operator:${OPERATOR_TAG}" "container-app-operator" "$OPERATOR_TAG"
+  pull_chart "container-app-operator" "$OPERATOR_TAG"
+fi
 
 # ── image-builder-operator ───────────────────────────────────────────────────
-log "Resolving image-builder-operator latest release..."
-IMAGE_BUILDER_TAG=$(latest_tag "image-builder-operator")
-record_version "image-builder-operator" "$IMAGE_BUILDER_TAG"
-log "Latest image-builder-operator release: ${IMAGE_BUILDER_TAG}"
-pull_release_notes "image-builder-operator" "$IMAGE_BUILDER_TAG"
-pull_source "image-builder-operator" "$IMAGE_BUILDER_TAG"
+if selected image-builder-operator; then
+  log "Resolving image-builder-operator latest release..."
+  IMAGE_BUILDER_TAG=$(latest_tag "image-builder-operator")
+  record_version "image-builder-operator" "$IMAGE_BUILDER_TAG"
+  log "Latest image-builder-operator release: ${IMAGE_BUILDER_TAG}"
+  pull_release_notes "image-builder-operator" "$IMAGE_BUILDER_TAG"
+  pull_source "image-builder-operator" "$IMAGE_BUILDER_TAG"
 
-pull_image "${GHCR_REGISTRY}/image-builder-operator:${IMAGE_BUILDER_TAG}" "image-builder-operator" "$IMAGE_BUILDER_TAG"
-pull_chart "image-builder-operator" "$IMAGE_BUILDER_TAG"
+  pull_image "${GHCR_REGISTRY}/image-builder-operator:${IMAGE_BUILDER_TAG}" "image-builder-operator" "$IMAGE_BUILDER_TAG"
+  pull_chart "image-builder-operator" "$IMAGE_BUILDER_TAG"
+fi
 
 # ── capp-monitoring ───────────────────────────────────────────────────────────
-log "Resolving capp-monitoring latest release..."
-MONITORING_TAG=$(latest_tag "capp-monitoring")
-record_version "capp-monitoring" "$MONITORING_TAG"
-log "Latest capp-monitoring release: ${MONITORING_TAG}"
-pull_release_notes "capp-monitoring" "$MONITORING_TAG"
-pull_source "capp-monitoring" "$MONITORING_TAG"
+if selected capp-monitoring; then
+  log "Resolving capp-monitoring latest release..."
+  MONITORING_TAG=$(latest_tag "capp-monitoring")
+  record_version "capp-monitoring" "$MONITORING_TAG"
+  log "Latest capp-monitoring release: ${MONITORING_TAG}"
+  pull_release_notes "capp-monitoring" "$MONITORING_TAG"
+  pull_source "capp-monitoring" "$MONITORING_TAG"
 
-pull_image "${GHCR_REGISTRY}/capp-benchmark-runner:${MONITORING_TAG}" "capp-benchmark-runner" "$MONITORING_TAG"
-pull_chart "capp-monitoring" "$MONITORING_TAG"
+  pull_image "${GHCR_REGISTRY}/capp-benchmark-runner:${MONITORING_TAG}" "capp-benchmark-runner" "$MONITORING_TAG"
+  pull_chart "capp-monitoring" "$MONITORING_TAG"
+fi
 
 # ── studio + studio-workspace + @dana-team/sdk ───────────────────────────────
-log "Resolving studio latest release..."
-STUDIO_TAG=$(latest_tag "studio")
-record_version "studio" "$STUDIO_TAG"
-log "Latest studio release: ${STUDIO_TAG}"
-pull_release_notes "studio" "$STUDIO_TAG"
-pull_source "studio" "$STUDIO_TAG"
+if selected studio; then
+  log "Resolving studio latest release..."
+  STUDIO_TAG=$(latest_tag "studio")
+  record_version "studio" "$STUDIO_TAG"
+  log "Latest studio release: ${STUDIO_TAG}"
+  pull_release_notes "studio" "$STUDIO_TAG"
+  pull_source "studio" "$STUDIO_TAG"
 
-pull_image "${GHCR_REGISTRY}/studio:${STUDIO_TAG}" "studio" "$STUDIO_TAG"
-pull_image "${GHCR_REGISTRY}/studio-workspace:${STUDIO_TAG}" "studio-workspace" "$STUDIO_TAG"
-pull_chart "studio" "$STUDIO_TAG"
+  pull_image "${GHCR_REGISTRY}/studio:${STUDIO_TAG}" "studio" "$STUDIO_TAG"
+  pull_image "${GHCR_REGISTRY}/studio-workspace:${STUDIO_TAG}" "studio-workspace" "$STUDIO_TAG"
+  pull_chart "studio" "$STUDIO_TAG"
 
-# Each studio release publishes the SDK under its own version (v1.2.3 -> 1.2.3).
-SDK_VERSION="${STUDIO_TAG#v}"
-record_version "@dana-team/sdk" "$SDK_VERSION"
-pull_npm_package "@dana-team" "sdk" "$SDK_VERSION"
+  # Each studio release publishes the SDK under its own version (v1.2.3 -> 1.2.3).
+  SDK_VERSION="${STUDIO_TAG#v}"
+  record_version "@dana-team/sdk" "$SDK_VERSION"
+  pull_npm_package "@dana-team" "sdk" "$SDK_VERSION"
+fi
 
 # ── zip the whole release ────────────────────────────────────────────────────
 # Strip trailing slashes so "dir/" zips as "dir.zip" rather than "dir/.zip".
